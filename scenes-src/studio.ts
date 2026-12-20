@@ -32,6 +32,8 @@ import { productionInfo, productionLabel, type ProductionNumber } from "@/lib/pr
 import * as claimActions from "@/lib/production-claim-actions";
 import { getProductionClaim } from "@/lib/production-claims";
 
+import { PODCAST_ACTIONS } from "./podcast";
+
 /**
  * Server akce, které smí studio v Agentovi volat (klíč = cesta modulu
  * v `src/` webu, jak ji posílá most v klientu). Nic jiného se zavolat nedá.
@@ -40,6 +42,7 @@ export const STUDIO_ACTIONS: Record<string, Record<string, unknown>> = {
   "lib/admin/broadcast-actions": broadcastActions,
   "lib/admin/caster-control-actions": casterActions,
   "lib/production-claim-actions": claimActions,
+  "lib/podcast-actions": PODCAST_ACTIONS,
 };
 
 /** Adresa lokální scény Agenta (`/scenes/twitch/match-intro`). */

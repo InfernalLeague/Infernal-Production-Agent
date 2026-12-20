@@ -38,7 +38,9 @@ const IDLE_DROP_MS = 10 * 60_000;
 /** Okno, ve kterém se souběžná stejná čtení sloučí do jednoho dotazu. */
 const SHARED_READ_WINDOW_MS = 300;
 
-type Production = 1 | 2;
+/** 1 = Twitch, 2 = Kick, 0 = podcast (kanál `podcast`, bez programu produkce). */
+type Production = 0 | 1 | 2;
+export const PODCAST = 0 as const;
 
 type Message =
   | { type: "data"; version: number; data: SceneData }
@@ -122,10 +124,11 @@ export class SceneHub {
   /** Datový bundle scén, nastavený na klienty Agenta. */
   private ready(): Promise<SceneBundle> {
     this.bundle ??= loadSceneBundle().then((bundle) => {
-      bundle.configure({ supabaseUrl: config.supabase.url });
+      bundle.configure({ supabaseUrl: config.supabase.url, webUrl: config.webUrl });
       bundle.setSceneClients({
         publicClient: this.anonClient(),
-        producerClient: () => auth.producerClient(),
+        // Kdokoli přihlášený; role (produkce, podcaster) hlídá databáze.
+        producerClient: () => auth.sessionClient(),
       });
       return bundle;
     });
@@ -148,10 +151,11 @@ export class SceneHub {
     return this.anon;
   }
 
-  /** Scéna podle slugu z adresy (`match-intro` → `match_intro`). */
-  async sceneOf(slug: string): Promise<string | null> {
+  /** Scéna podle slugu z adresy (`match-intro` → `match_intro`, podcast `webky` → `webcams`). */
+  async sceneOf(slug: string, podcast = false): Promise<string | null> {
     try {
-      return (await this.ready()).sceneFromSlug(slug);
+      const bundle = await this.ready();
+      return podcast ? bundle.podcastSceneFromSlug(slug) : bundle.sceneFromSlug(slug);
     } catch (error) {
       log.warn(`Bundle OBS scén se nepodařilo načíst: ${(error as Error).message}`);
       this.bundle = null; // zkusit znovu při dalším požadavku
@@ -232,7 +236,7 @@ export class SceneHub {
   /* ---------------- realtime signály ---------------- */
 
   private subscribe(production: Production, demo: boolean): void {
-    const name = `${demo ? "overlay-demo" : "overlay"}:${production}`;
+    const name = production === PODCAST ? "podcast" : `${demo ? "overlay-demo" : "overlay"}:${production}`;
     if (this.channels.has(name)) return;
 
     let connectedOnce = false;
@@ -255,6 +259,11 @@ export class SceneHub {
   /** Signál `state` z kanálu `overlay:<produkce>` (nebo zkušebního `overlay-demo:`). */
   handleSignal(production: Production, demo: boolean, payload: unknown): void {
     const { refresh_token: next, source } = (payload ?? {}) as { refresh_token?: number | null; source?: string };
+    if (production === PODCAST) {
+      // Podcast: každá změna ve studiu překreslí všechny scény (jako `PodcastLive`).
+      this.forEachEntry(PODCAST, false, (entry) => this.refreshSoon(entry));
+      return;
+    }
     if (demo) {
       // Zkušební Take má vlastní kanál; překreslí jen zkušební zdroje.
       this.forEachEntry(production, true, (entry) => this.refreshSoon(entry));
@@ -329,7 +338,7 @@ export class SceneHub {
   }
 
   /** Stav programu produkce; scény obnovené jedním signálem ho sdílí. */
-  private program(bundle: SceneBundle, production: Production, demo: boolean): Promise<ProgramState> {
+  private program(bundle: SceneBundle, production: 1 | 2, demo: boolean): Promise<ProgramState> {
     const key = `${production}:${demo}`;
     const cached = this.programs.get(key);
     if (cached && Date.now() - cached.at < SHARED_READ_WINDOW_MS) return cached.promise;
@@ -342,31 +351,27 @@ export class SceneHub {
   private async load(entry: Entry): Promise<void> {
     try {
       const bundle = await this.ready();
+      const production = entry.production;
+      if (production === PODCAST) {
+        await this.publish(entry, await bundle.loadPodcastScene(entry.scene));
+        return;
+      }
       if (entry.demo && !auth.isReady()) throw new Error("Zkušební scény potřebují přihlášení producenta.");
-      const program = await this.program(bundle, entry.production, entry.demo);
+      const program = await this.program(bundle, production, entry.demo);
 
       // Token, který se změnil bez signálu (propadlý realtime), taky znamená reload.
-      const known = this.tokens.get(entry.production);
+      const known = this.tokens.get(production);
       if (!entry.demo && known !== undefined && known !== program.refreshToken) {
-        this.forceReload(entry.production, program.refreshToken);
+        this.forceReload(production, program.refreshToken);
       } else if (!entry.demo) {
-        this.tokens.set(entry.production, program.refreshToken);
+        this.tokens.set(production, program.refreshToken);
       }
 
       const raw =
         entry.scene === bundle.PANEL_SCENE
-          ? await bundle.loadPanel(entry.production)
-          : await bundle.loadScene(entry.scene, entry.production, program, { demo: entry.demo });
-      const data = rewriteImages(raw, { webUrl: config.webUrl, supabaseUrl: config.supabase.url });
-      const dataJson = JSON.stringify(data);
-      const previous = entry.data ? JSON.stringify(entry.data) : null;
-      entry.lastError = null;
-      if (dataJson === previous && entry.json) return; // nic nového — OBS nic neposílat
-
-      entry.version += 1;
-      entry.data = data;
-      entry.json = JSON.stringify({ type: "data", version: entry.version, data } satisfies Message);
-      for (const client of entry.clients) client.send(entry.json);
+          ? await bundle.loadPanel(production)
+          : await bundle.loadScene(entry.scene, production, program, { demo: entry.demo });
+      await this.publish(entry, raw);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (entry.lastError !== message) log.warn(`Scéna ${entry.scene} (produkce ${entry.production}): ${message}`);
@@ -377,6 +382,20 @@ export class SceneHub {
         for (const client of entry.clients) client.send(payload);
       }
     }
+  }
+
+  /** Pošle stránkám nová data scény — jen když se opravdu změnila. */
+  private async publish(entry: Entry, raw: SceneData): Promise<void> {
+    const data = rewriteImages(raw, { webUrl: config.webUrl, supabaseUrl: config.supabase.url });
+    const dataJson = JSON.stringify(data);
+    const previous = entry.data ? JSON.stringify(entry.data) : null;
+    entry.lastError = null;
+    if (dataJson === previous && entry.json) return; // nic nového — OBS nic neposílat
+
+    entry.version += 1;
+    entry.data = data;
+    entry.json = JSON.stringify({ type: "data", version: entry.version, data } satisfies Message);
+    for (const client of entry.clients) client.send(entry.json);
   }
 
   private scheduleFallback(entry: Entry): void {

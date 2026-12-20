@@ -1,4 +1,4 @@
-// Zbalí OBS scény a produkční studio z webu Infernal League do <agent>/scenes-dist
+// Zbalí OBS scény, produkční a podcast studio z webu Infernal League do <agent>/scenes-dist
 // a nainstaluje je do overlays/scenes (scripts/install-scenes.mjs), odkud je
 // Agent servíruje (/scenes/<twitch|kick>/<scéna>, /studio/<twitch|kick>).
 //
@@ -13,8 +13,9 @@
 //
 //   app.js, app.css        klient scén pro OBS browser source
 //   studio.js, studio.css  klient produkčního studia
+//   podcast.js, podcast.css klient podcast studia
 //   data.mjs               data scén a studia + server akce (Node, v Agentovi)
-//   index.html, studio.html, fonts/
+//   index.html, studio.html, podcast.html, fonts/
 //
 // Cesta k webu: INFERNAL_WEB_DIR, jinak ../Infernal-League vedle Agenta.
 
@@ -165,10 +166,10 @@ await esbuild.build({
   plugins: [noNextInClient, serverActions(false), webAlias],
 });
 
-// 2) Produkční studio (prohlížeč; server akce přes most do Agenta).
+// 2) Produkční a podcast studio (prohlížeč; server akce přes most do Agenta).
 await esbuild.build({
   ...browser,
-  entryPoints: { studio: path.join(SRC, "studio-client.tsx") },
+  entryPoints: { studio: path.join(SRC, "studio-client.tsx"), podcast: path.join(SRC, "podcast-client.tsx") },
   plugins: [clientShims, noNextInClient, serverActions(true), webAlias],
 });
 
@@ -197,6 +198,7 @@ if (bareImports.length > 0) fail(`data.mjs importuje balíčky za běhu: ${[...n
 // 4) Stránky a fonty.
 fs.copyFileSync(path.join(SRC, "index.html"), path.join(OUT, "index.html"));
 fs.copyFileSync(path.join(SRC, "studio.html"), path.join(OUT, "studio.html"));
+fs.copyFileSync(path.join(SRC, "podcast.html"), path.join(OUT, "podcast.html"));
 fs.cpSync(path.join(SRC, "fonts"), path.join(OUT, "fonts"), { recursive: true });
 
 let commit = null;

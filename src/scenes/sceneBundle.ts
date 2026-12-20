@@ -22,7 +22,7 @@ export type SceneData = Record<string, unknown> & { casters?: unknown[] };
 export interface SceneBundle {
   SCENE_SLUGS: readonly string[];
   sceneFromSlug(slug: string): string | null;
-  configure(options: { supabaseUrl: string }): void;
+  configure(options: { supabaseUrl: string; webUrl?: string }): void;
   setSceneClients(clients: {
     publicClient: SupabaseClient;
     producerClient: () => SupabaseClient | null;
@@ -37,6 +37,11 @@ export interface SceneBundle {
   /** Server akce webu, které smí studio volat: modul → název → funkce. */
   STUDIO_ACTIONS: Record<string, Record<string, unknown>>;
   forgetCurrentUser(): void;
+  /** Podcast: slug scény → scéna, data scény a data studia. */
+  podcastSceneFromSlug(slug: string): string | null;
+  PODCAST_SCENE_SLUGS: Record<string, string>;
+  loadPodcastScene(scene: string): Promise<SceneData>;
+  loadPodcastStudio(): Promise<unknown>;
 }
 
 export interface SceneBuildInfo {
@@ -48,7 +53,7 @@ export const scenesDir = (): string => path.join(config.paths.overlays, "scenes"
 
 export function scenesBuilt(): boolean {
   const dir = scenesDir();
-  return ["index.html", "studio.html", "app.js", "studio.js", "data.mjs"].every((file) => fs.existsSync(path.join(dir, file)));
+  return ["index.html", "studio.html", "podcast.html", "app.js", "studio.js", "podcast.js", "data.mjs"].every((file) => fs.existsSync(path.join(dir, file)));
 }
 
 export function sceneBuildInfo(): SceneBuildInfo {

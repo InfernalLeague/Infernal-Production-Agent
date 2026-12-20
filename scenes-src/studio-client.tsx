@@ -58,13 +58,19 @@ function Studio() {
 
   useEffect(() => {
     void load();
-    const refresh = () => void load();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    // Most po akci i `router.refresh()` komponenty hlásí totéž — jedno načtení.
+    const refresh = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => void load(), 100);
+    };
     const onVisible = () => {
       if (document.visibilityState === "visible" && Date.now() - loadedAt.current > STALE_ON_FOCUS_MS) void load();
     };
     window.addEventListener("studio:refresh", refresh);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
+      if (timer) clearTimeout(timer);
       window.removeEventListener("studio:refresh", refresh);
       document.removeEventListener("visibilitychange", onVisible);
     };

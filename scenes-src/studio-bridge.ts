@@ -15,5 +15,8 @@ export async function callStudioAction(module: string, name: string, args: unkno
   });
   const body = (await response.json().catch(() => ({}))) as { result?: unknown; error?: string };
   if (!response.ok) throw new Error(body.error ?? `Akce ${name} selhala (HTTP ${response.status}).`);
+  // Na webu po zápisu stránku obnoví `revalidatePath`; tady si studio data
+  // načte znovu samo. Čtení (hledání) a tep držení produkce nic nemění.
+  if (!/^(search|heartbeat)/.test(name)) window.dispatchEvent(new Event("studio:refresh"));
   return body.result;
 }

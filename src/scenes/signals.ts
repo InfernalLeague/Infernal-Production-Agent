@@ -28,3 +28,14 @@ export type Platform = keyof typeof PLATFORM_PRODUCTION;
 export function isPlatform(value: string): value is Platform {
   return Object.hasOwn(PLATFORM_PRODUCTION, value);
 }
+
+/**
+ * Zdroj scén v adrese `/scenes/<zdroj>/<scéna>`: produkce, nebo podcast
+ * (`/scenes/podcast/webky`, v SceneHubu produkce 0).
+ */
+export const SCENE_SOURCES = { ...PLATFORM_PRODUCTION, podcast: 0 } as const;
+export type SceneSource = keyof typeof SCENE_SOURCES;
+
+export function isSceneSource(value: string): value is SceneSource {
+  return Object.hasOwn(SCENE_SOURCES, value);
+}

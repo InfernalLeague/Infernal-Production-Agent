@@ -10,7 +10,7 @@ import { ImageCache } from "./imageCache.js";
 import { allowedImageHosts, isCacheableImage } from "./rewriteImages.js";
 import { sceneHub } from "./SceneHub.js";
 import { loadSceneBundle, sceneBuildInfo, scenesBuilt, scenesDir } from "./sceneBundle.js";
-import { isPlatform, PLATFORM_PRODUCTION, type Platform } from "./signals.js";
+import { isSceneSource, SCENE_SOURCES, type Platform, type SceneSource } from "./signals.js";
 
 /**
  * Lokální OBS scény na `http://127.0.0.1:<port>/scenes/<twitch|kick>/<scéna>`.
@@ -83,13 +83,13 @@ export function mountScenes(app: express.Express): void {
   const target = (req: express.Request) => {
     const platform = String(req.params.platform);
     const slug = String(req.params.slug);
-    if (!isPlatform(platform) || !SLUG.test(slug)) return null;
-    return { platform, slug, production: PLATFORM_PRODUCTION[platform as Platform], demo: req.query.demo === "1" };
+    if (!isSceneSource(platform) || !SLUG.test(slug)) return null;
+    return { platform, slug, production: SCENE_SOURCES[platform as SceneSource], demo: req.query.demo === "1" };
   };
 
   app.get("/scenes/api/:platform/:slug", async (req, res) => {
     const t = target(req);
-    const scene = t ? await sceneHub.sceneOf(t.slug) : null;
+    const scene = t ? await sceneHub.sceneOf(t.slug, t.platform === "podcast") : null;
     if (!t || !scene) return res.status(404).json({ error: "Neznámá scéna." });
     res.json({ scene, ...(await sceneHub.snapshot(t.production, scene, t.demo)) });
   });
@@ -97,7 +97,7 @@ export function mountScenes(app: express.Express): void {
   app.get("/scenes/:platform/:slug", async (req, res, next) => {
     const t = target(req);
     if (!t) return next();
-    const scene = await sceneHub.sceneOf(t.slug);
+    const scene = await sceneHub.sceneOf(t.slug, t.platform === "podcast");
     if (!scene) return res.status(404).type("text").send(`Neznámá scéna '${t.slug}'.`);
     const boot = { platform: t.platform, slug: t.slug, scene, preview: req.query.preview === "1", demo: t.demo };
     // `<` escapovaný, ať data nemůžou ukončit <script>.
@@ -106,8 +106,8 @@ export function mountScenes(app: express.Express): void {
   });
 
   app.get("/scenes", async (_req, res) => {
-    const { SCENE_SLUGS } = await loadSceneBundle();
-    res.type("html").send(indexPage(SCENE_SLUGS, build.webCommit, build.builtAt));
+    const { SCENE_SLUGS, PODCAST_SCENE_SLUGS } = await loadSceneBundle();
+    res.type("html").send(indexPage(SCENE_SLUGS, Object.values(PODCAST_SCENE_SLUGS), build.webCommit, build.builtAt));
   });
 }
 
@@ -116,10 +116,10 @@ function esc(value: string): string {
 }
 
 /** Přehled adres pro OBS — zkopírovat do Browser Source. */
-function indexPage(slugs: readonly string[], commit: string | null, builtAt: string | null): string {
+function indexPage(slugs: readonly string[], podcastSlugs: readonly string[], commit: string | null, builtAt: string | null): string {
   const base = `http://127.0.0.1:${config.port}`;
-  const rows = (platform: Platform) =>
-    slugs
+  const rows = (platform: SceneSource) =>
+    (platform === "podcast" ? podcastSlugs : slugs)
       .map((slug) => {
         const url = `${base}/scenes/${platform}/${slug}`;
         return `<tr><td>${esc(slug)}</td><td><code>${esc(url)}</code></td><td><a href="${esc(url)}?preview=1" target="_blank">náhled</a></td></tr>`;
@@ -130,9 +130,9 @@ function indexPage(slugs: readonly string[], commit: string | null, builtAt: str
 <h1 style="margin:0 0 4px">OBS scény</h1>
 <p style="margin:0 0 24px;opacity:.7">Browser Source 1920 × 1080. Scény skládá Agent z dat ligy; web ani Supabase OBS nezatěžuje.
 Build z webu ${esc(commit ?? "?")}${builtAt ? `, ${esc(builtAt.slice(0, 16).replace("T", " "))}` : ""}.</p>
-${(["twitch", "kick"] as Platform[])
+${(["twitch", "kick", "podcast"] as SceneSource[])
   .map(
-    (platform) => `<h2>${platform === "twitch" ? "Twitch (produkce 1)" : "Kick (produkce 2)"}</h2>
+    (platform) => `<h2>${platform === "twitch" ? "Twitch (produkce 1)" : platform === "kick" ? "Kick (produkce 2)" : "Podcast"}</h2>
 <table style="border-collapse:collapse">${rows(platform)}</table>`,
   )
   .join("")}
@@ -169,12 +169,12 @@ export function handleSceneUpgrade(req: IncomingMessage, socket: Duplex, head: B
     socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
   };
   if (!localOrigin(req.headers.origin)) return (reject("403 Forbidden"), true);
-  if (!isPlatform(platform)) return (reject("404 Not Found"), true);
+  if (!isSceneSource(platform)) return (reject("404 Not Found"), true);
 
-  void sceneHub.sceneOf(slug).then((scene) => {
+  void sceneHub.sceneOf(slug, platform === "podcast").then((scene) => {
     if (!scene) return reject("404 Not Found");
     sceneSockets.handleUpgrade(req, socket, head, (ws) => {
-      const detach = sceneHub.attach(PLATFORM_PRODUCTION[platform as Platform], scene, url.searchParams.get("demo") === "1", {
+      const detach = sceneHub.attach(SCENE_SOURCES[platform as SceneSource], scene, url.searchParams.get("demo") === "1", {
         send: (json) => {
           if (ws.readyState === WebSocket.OPEN) ws.send(json);
         },

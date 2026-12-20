@@ -12,7 +12,7 @@ const AGENT_ROOT = path.resolve(__dirname, "..");
 const SRC = path.join(AGENT_ROOT, "scenes-dist");
 const DEST = path.join(AGENT_ROOT, "overlays", "scenes");
 
-const required = ["index.html", "studio.html", "app.js", "studio.js", "data.mjs", "build.json"];
+const required = ["index.html", "studio.html", "podcast.html", "app.js", "studio.js", "podcast.js", "data.mjs", "build.json"];
 const missing = required.filter((file) => !fs.existsSync(path.join(SRC, file)));
 if (missing.length > 0) {
   console.error(`[install-scenes] Ve scenes-dist chybí ${missing.join(", ")} — spusť 'npm run build:scenes' (potřebuje web vedle Agenta).`);

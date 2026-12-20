@@ -1772,15 +1772,15 @@ async function fetchAllRowsOrThrow(page) {
 }
 async function loadSplitPickCounts(splitId) {
   const supabase = createPublicClient();
-  const empty = { draftedGames: 0, counts: {} };
+  const empty2 = { draftedGames: 0, counts: {} };
   const { data: matches, error: matchesError } = await supabase.from("matches").select("id").eq("split_id", splitId).eq("is_published", true);
   if (matchesError) throw new Error(matchesError.message);
   const matchIds = (matches ?? []).map((row) => row.id);
-  if (matchIds.length === 0) return empty;
+  if (matchIds.length === 0) return empty2;
   const { data: games, error: gamesError } = await supabase.from("games").select("id, winner_team_id").in("match_id", matchIds).eq("status", "confirmed");
   if (gamesError) throw new Error(gamesError.message);
   const gameIds = (games ?? []).map((row) => row.id);
-  if (gameIds.length === 0) return empty;
+  if (gameIds.length === 0) return empty2;
   const draft = await fetchAllRowsOrThrow(
     (from, to) => supabase.from("game_draft").select("game_id, team_id, action, champion_key").in("game_id", gameIds).order("id").range(from, to)
   );
@@ -1795,9 +1795,9 @@ async function loadSplitPickCounts(splitId) {
       continue;
     }
     entry.picks += 1;
-    const winner = winnerByGame.get(row.game_id);
-    if (!winner) continue;
-    if (winner === row.team_id) entry.wins += 1;
+    const winner2 = winnerByGame.get(row.game_id);
+    if (!winner2) continue;
+    if (winner2 === row.team_id) entry.wins += 1;
     else entry.losses += 1;
   }
   return { draftedGames, counts };
@@ -2261,12 +2261,12 @@ async function getPreviewDraft(stage, viewerSide, options = {}) {
   return { board, publicDraft };
 }
 function fakeStats(key) {
-  const seed = [...key].reduce((sum, char) => sum + char.charCodeAt(0), 0);
-  const picks = seed % 5 === 0 ? 0 : seed % 9 + 1;
+  const seed2 = [...key].reduce((sum, char) => sum + char.charCodeAt(0), 0);
+  const picks = seed2 % 5 === 0 ? 0 : seed2 % 9 + 1;
   return {
     picks,
-    presence: 0.12 + seed * 7 % 60 / 100,
-    winrate: picks === 0 ? null : 0.3 + seed * 13 % 45 / 100
+    presence: 0.12 + seed2 * 7 % 60 / 100,
+    winrate: picks === 0 ? null : 0.3 + seed2 * 13 % 45 / 100
   };
 }
 
@@ -2426,9 +2426,135 @@ function toTeamSummary(team) {
     logoUrl: teamLogoUrl(team.logo, { width: IMAGE_WIDTH.logo })
   };
 }
+function toMatchSummary(row) {
+  return {
+    id: row.id,
+    scheduledAt: row.scheduled_at,
+    format: row.format,
+    phase: row.phase,
+    week: row.week,
+    production: row.production,
+    status: row.status,
+    teamA: toTeamSummary(row.team_a),
+    teamB: toTeamSummary(row.team_b),
+    scoreA: row.score_a,
+    scoreB: row.score_b,
+    winnerTeamId: row.winner_team_id,
+    resultType: row.result_type,
+    // Admin i produkce ukládají záznam jako „VOD série" (`series_vod_url`);
+    // starší `vod_url` zůstává jen jako záloha.
+    vodUrl: row.series_vod_url ?? row.vod_url,
+    blueTeamId: row.blue_team_id ?? null,
+    pairingOnly: false
+  };
+}
 
 // ../Infernal-League/src/lib/admin/playoffs-engine.ts
 var ROUND_ORDER = ["play_in", "r16", "qf", "sf", "final"];
+var seed = (n) => ({ kind: "seed", seed: n });
+var winner = (slot) => ({ kind: "winner", slot });
+var R16_PAIRS = [
+  [1, 16],
+  [8, 9],
+  [5, 12],
+  [4, 13],
+  [3, 14],
+  [6, 11],
+  [7, 10],
+  [2, 15]
+];
+function buildTop12() {
+  const playIn = [
+    { slot: "P1", sourceA: seed(5), sourceB: seed(12) },
+    { slot: "P2", sourceA: seed(6), sourceB: seed(11) },
+    { slot: "P3", sourceA: seed(7), sourceB: seed(10) },
+    { slot: "P4", sourceA: seed(8), sourceB: seed(9) }
+  ].map((item, index) => ({
+    ...item,
+    round: "play_in",
+    position: index + 1,
+    format: "BO3"
+  }));
+  const qf = [
+    { slot: "QF1", sourceA: seed(1), sourceB: winner("P4") },
+    { slot: "QF2", sourceA: seed(4), sourceB: winner("P1") },
+    { slot: "QF3", sourceA: seed(2), sourceB: winner("P3") },
+    { slot: "QF4", sourceA: seed(3), sourceB: winner("P2") }
+  ].map((item, index) => ({
+    ...item,
+    round: "qf",
+    position: index + 1,
+    format: "BO5"
+  }));
+  return [...playIn, ...qf, ...finalRounds(["QF1", "QF2", "QF3", "QF4"])];
+}
+function buildWithR16(directSeeds, playInFirstSeed, lastSeed) {
+  const playInCount = 16 - directSeeds;
+  const playIn = Array.from({ length: playInCount }, (_, index) => ({
+    slot: `P${index + 1}`,
+    round: "play_in",
+    position: index + 1,
+    format: "BO3",
+    sourceA: seed(playInFirstSeed + index),
+    sourceB: seed(lastSeed - index)
+  }));
+  const slotSource = (slotNumber) => slotNumber <= directSeeds ? seed(slotNumber) : winner(`P${slotNumber - directSeeds}`);
+  const r16 = R16_PAIRS.map((pair, index) => ({
+    slot: `R16-${index + 1}`,
+    round: "r16",
+    position: index + 1,
+    format: "BO5",
+    sourceA: slotSource(pair[0]),
+    sourceB: slotSource(pair[1])
+  }));
+  const qf = [0, 1, 2, 3].map((index) => ({
+    slot: `QF${index + 1}`,
+    round: "qf",
+    position: index + 1,
+    format: "BO5",
+    sourceA: winner(`R16-${index * 2 + 1}`),
+    sourceB: winner(`R16-${index * 2 + 2}`)
+  }));
+  return [...playIn, ...r16, ...qf, ...finalRounds(["QF1", "QF2", "QF3", "QF4"])];
+}
+function finalRounds(quarterSlots) {
+  return [
+    {
+      slot: "SF1",
+      round: "sf",
+      position: 1,
+      format: "BO5",
+      sourceA: winner(quarterSlots[0]),
+      sourceB: winner(quarterSlots[1])
+    },
+    {
+      slot: "SF2",
+      round: "sf",
+      position: 2,
+      format: "BO5",
+      sourceA: winner(quarterSlots[2]),
+      sourceB: winner(quarterSlots[3])
+    },
+    {
+      slot: "F",
+      round: "final",
+      position: 1,
+      format: "BO5",
+      sourceA: winner("SF1"),
+      sourceB: winner("SF2")
+    }
+  ];
+}
+function buildBracket(format) {
+  switch (format) {
+    case "top_12":
+      return buildTop12();
+    case "top_20":
+      return buildWithR16(12, 13, 20);
+    case "top_24":
+      return buildWithR16(8, 9, 24);
+  }
+}
 function qualifyingTeams(format) {
   switch (format) {
     case "top_12":
@@ -2486,6 +2612,38 @@ var getSplitContext = (0, import_react2.cache)(async () => {
     draftAt: data.draft_at
   };
 });
+async function getStandings(splitId) {
+  const supabase = await createSessionClient();
+  const [standings, teams] = await Promise.all([
+    supabase.from("team_standings").select(
+      "team_id, played, wins, losses, points, avg_win_duration_seconds, form, position, standing_status"
+    ).eq("split_id", splitId).order("position", { ascending: true }),
+    supabase.from("teams").select(TEAM_SELECT).eq("split_id", splitId)
+  ]);
+  if (!standings.data || !teams.data) return [];
+  const teamsById = new Map(
+    teams.data.map((team) => [team.id, toTeamSummary(team)])
+  );
+  return standings.data.flatMap((row) => {
+    const team = row.team_id ? teamsById.get(row.team_id) : null;
+    if (!team) return [];
+    return [
+      {
+        position: row.position ?? 0,
+        team,
+        played: row.played ?? 0,
+        wins: row.wins ?? 0,
+        losses: row.losses ?? 0,
+        points: row.points ?? 0,
+        avgWinDurationSeconds: num(row.avg_win_duration_seconds),
+        form: (row.form ?? []).filter(
+          (value) => value === "W" || value === "L"
+        ),
+        status: row.standing_status ?? "active"
+      }
+    ];
+  });
+}
 var getSplitWeeks = (0, import_react2.cache)(async (splitId) => {
   const supabase = await createSessionClient();
   const { data } = await supabase.rpc("split_weeks", { p_split_id: splitId });
@@ -2496,6 +2654,38 @@ var getSplitWeeks = (0, import_react2.cache)(async (splitId) => {
     isPlayoff: row.is_playoff
   }));
 });
+var PLAYOFF_PHASES = ["play_in", "r16", "qf", "sf", "final"];
+async function getSchedule(split, filters) {
+  const supabase = await createSessionClient();
+  let query = supabase.from("matches").select(MATCH_SELECT).eq("split_id", split.id);
+  if (filters.playoffWindow) {
+    query = query.in("phase", PLAYOFF_PHASES).gte("scheduled_at", filters.playoffWindow.from).lt("scheduled_at", filters.playoffWindow.to);
+  } else if (filters.round?.startsWith("week-")) {
+    const week2 = Number(filters.round.slice(5));
+    if (Number.isFinite(week2)) query = query.eq("phase", "regular").eq("week", week2);
+  } else if (filters.round && PLAYOFF_PHASES.includes(filters.round)) {
+    query = query.eq("phase", filters.round);
+  }
+  if (filters.teamId) {
+    query = query.or(`team_a_id.eq.${filters.teamId},team_b_id.eq.${filters.teamId}`);
+  }
+  if (filters.state === "upcoming") query = query.in("status", ["scheduled", "live"]);
+  if (filters.state === "finished") query = query.in("status", ["finished", "forfeit"]);
+  if (filters.production) query = query.eq("production", filters.production);
+  const { data } = await query.order("scheduled_at", { ascending: true, nullsFirst: false });
+  const published = data ? data.map(toMatchSummary) : [];
+  if (filters.production || filters.state === "finished" || filters.playoffWindow) return published;
+  if (filters.round && !filters.round.startsWith("week-")) return published;
+  const week = filters.round ? Number(filters.round.slice(5)) : null;
+  const seen = new Set(published.map((match) => match.id));
+  const pairings = (await getPublicPairings(split.id)).filter(
+    (pairing) => (
+      // Admin vidí nepublikované zápasy i přes RLS; ty už v `published` jsou.
+      !seen.has(pairing.id) && (week == null || pairing.week === week) && (!filters.teamId || pairing.teamA?.id === filters.teamId || pairing.teamB?.id === filters.teamId)
+    )
+  );
+  return [...published, ...pairings];
+}
 var getPublicPairings = (0, import_react2.cache)(async (splitId) => {
   const supabase = await createSessionClient();
   const { data: rows } = await supabase.rpc("hub_regular_pairings", { p_split_id: splitId });
@@ -2526,6 +2716,90 @@ var getPublicPairings = (0, import_react2.cache)(async (splitId) => {
     pairingOnly: true
   }));
 });
+function num(value) {
+  if (value == null) return null;
+  const parsed = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+function seedDestinations(format) {
+  const destinations = /* @__PURE__ */ new Map();
+  for (const spec of buildBracket(format)) {
+    for (const source of [spec.sourceA, spec.sourceB]) {
+      if (source.kind === "seed") destinations.set(source.seed, spec.round);
+    }
+  }
+  return destinations;
+}
+function seedDestinationMap(format) {
+  if (!format) return /* @__PURE__ */ new Map();
+  const rounds = seedDestinations(format);
+  const result = /* @__PURE__ */ new Map();
+  for (const [seed2, round] of rounds) {
+    result.set(seed2, round === "play_in" ? "play_in" : "direct");
+  }
+  return result;
+}
+async function getPlayoffs(split, standings) {
+  const supabase = await createSessionClient();
+  const { data } = await supabase.from("playoff_series_overview").select("*").eq("split_id", split.id).order("position", { ascending: true });
+  const logos = new Map(standings.map((row) => [row.team.id, row.team.logoUrl]));
+  const rounds = data && data.length > 0 ? groupRounds(data, logos) : null;
+  const played = standings.some((row) => row.played > 0);
+  return {
+    rounds,
+    projected: !rounds && played && split.playoffFormat ? buildProjectedRounds(split.playoffFormat, standings) : null,
+    cutline: split.playoffFormat ? buildCutline(split.playoffFormat, standings) : [],
+    qualifyingCount: split.playoffFormat ? seedDestinations(split.playoffFormat).size : null
+  };
+}
+function buildProjectedRounds(format, standings) {
+  const byPosition = new Map(standings.map((row) => [row.position, row]));
+  const side = (source) => {
+    if (source.kind === "winner") {
+      return {
+        teamId: null,
+        name: null,
+        tag: null,
+        seed: null,
+        logoUrl: null,
+        sourceLabel: `V\xEDt\u011Bz ${source.slot}`,
+        score: 0,
+        isWinner: false
+      };
+    }
+    const row = byPosition.get(source.seed);
+    return {
+      teamId: row?.team.id ?? null,
+      name: row?.team.name ?? null,
+      tag: row?.team.tag ?? null,
+      seed: source.seed,
+      logoUrl: row?.team.logoUrl ?? null,
+      sourceLabel: `Seed ${source.seed}`,
+      score: 0,
+      isWinner: false
+    };
+  };
+  const byRound = /* @__PURE__ */ new Map();
+  for (const spec of buildBracket(format)) {
+    const series = {
+      id: `projected-${spec.slot}`,
+      round: spec.round,
+      slotCode: spec.slot,
+      position: spec.position,
+      format: spec.format,
+      matchId: null,
+      scheduledAt: null,
+      status: null,
+      resultType: null,
+      sideA: side(spec.sourceA),
+      sideB: side(spec.sourceB)
+    };
+    const bucket = byRound.get(spec.round);
+    if (bucket) bucket.push(series);
+    else byRound.set(spec.round, [series]);
+  }
+  return roundsByAdvancement(byRound);
+}
 function roundsByAdvancement(byRound) {
   const order = /* @__PURE__ */ new Map();
   for (const round of [...ROUND_ORDER].reverse()) {
@@ -2553,9 +2827,24 @@ function roundsByAdvancement(byRound) {
     ] : [];
   });
 }
-function sourceLabel(slot, seed) {
+function buildCutline(format, standings) {
+  const destinations = seedDestinations(format);
+  return standings.map((row) => {
+    const round = destinations.get(row.position) ?? null;
+    return {
+      position: row.position,
+      team: row.team,
+      points: row.points,
+      destination: round === null ? "out" : round === "play_in" ? "play_in" : "direct",
+      destinationRound: round,
+      // Tým bez výhry tiebreak nezajímá — upozornění by u něj jen strašilo.
+      tiebreakPending: row.status === "tiebreak_required" && row.wins > 0
+    };
+  });
+}
+function sourceLabel(slot, seed2) {
   if (slot) return `V\xEDt\u011Bz ${slot}`;
-  if (seed) return `Seed ${seed}`;
+  if (seed2) return `Seed ${seed2}`;
   return null;
 }
 function groupRounds(rows, logos) {
@@ -2618,6 +2907,23 @@ function splashUrl(champion, skin = 0) {
   return `${DDRAGON2}/cdn/img/champion/splash/${champion}_${skin}.jpg`;
 }
 
+// ../Infernal-League/src/lib/draft/rank-icon.ts
+var RANK_ICONS = /* @__PURE__ */ new Set([
+  "iron",
+  "bronze",
+  "silver",
+  "gold",
+  "platinum",
+  "emerald",
+  "diamond",
+  "master",
+  "grandmaster",
+  "challenger"
+]);
+function rankIcon(tier) {
+  return tier && RANK_ICONS.has(tier) ? `/img/ranks/${tier}.png` : null;
+}
+
 // ../Infernal-League/src/lib/draft/looks.ts
 async function loadPlayerLooks(client, playerIds) {
   const ids = [...new Set(playerIds.filter(Boolean))];
@@ -2653,21 +2959,6 @@ async function loadPlayerLooks(client, playerIds) {
     }
   }
   return looks;
-}
-var RANK_ICONS = /* @__PURE__ */ new Set([
-  "iron",
-  "bronze",
-  "silver",
-  "gold",
-  "platinum",
-  "emerald",
-  "diamond",
-  "master",
-  "grandmaster",
-  "challenger"
-]);
-function rankIcon(tier) {
-  return tier && RANK_ICONS.has(tier) ? `/img/ranks/${tier}.png` : null;
 }
 
 // ../Infernal-League/src/lib/broadcast/slideshow-catalog.ts
@@ -2839,9 +3130,9 @@ function decidedFinal(series) {
   if (!series || series.length !== 1) return null;
   const [final] = series;
   if (!isBroadcastDay(final.scheduledAt)) return null;
-  const winner = final.sideA.isWinner ? final.sideA : final.sideB.isWinner ? final.sideB : null;
-  if (!winner || !winner.teamId || !winner.name) return null;
-  return { winner: { ...winner, teamId: winner.teamId, name: winner.name } };
+  const winner2 = final.sideA.isWinner ? final.sideA : final.sideB.isWinner ? final.sideB : null;
+  if (!winner2 || !winner2.teamId || !winner2.name) return null;
+  return { winner: { ...winner2, teamId: winner2.teamId, name: winner2.name } };
 }
 var BROADCAST_DAY_ENDS_HOUR = 6;
 function isBroadcastDay(iso) {
@@ -3682,6 +3973,19 @@ async function requireProducer() {
   }
   return user;
 }
+async function canPodcast(user) {
+  if (!user) return false;
+  if (user.roles.includes("admin")) return true;
+  const supabase = await createSessionClient();
+  const { data } = await supabase.from("staff_role_members").select("role_key").eq("user_id", user.id).eq("role_key", "podcaster");
+  return (data ?? []).length > 0;
+}
+async function requirePodcaster() {
+  const user = await getCurrentUser();
+  if (!user) throw new Error("Nejsi v Agentovi p\u0159ihl\xE1\u0161en\xFD \u2014 p\u0159ihlas se p\u0159es Discord.");
+  if (!await canPodcast(user)) throw new Error("Podcast studio je pro podcastery a admina.");
+  return user;
+}
 
 // ../Infernal-League/src/lib/admin/broadcast-actions.ts
 var broadcast_actions_exports = {};
@@ -4143,11 +4447,917 @@ async function getProductionClaim(production, userId) {
   return claims.find((claim) => claim.production === production) ?? null;
 }
 
+// ../Infernal-League/src/lib/podcast.ts
+var PODCAST_SCENES = [
+  "opening",
+  "webcams",
+  "webcams_video",
+  "league",
+  "break",
+  "ending"
+];
+var PODCAST_LEAGUE_VIEWS = [
+  "standings",
+  "schedule_week",
+  "results_week",
+  "team_schedule",
+  "roster",
+  "pots",
+  "bracket",
+  "fantasy",
+  "pickem",
+  "game_stats",
+  "scenarios"
+];
+var PODCAST_STANDINGS_PAGE_SIZE = 16;
+var PODCAST_SCENE_SLUGS = {
+  opening: "opening",
+  webcams: "webky",
+  webcams_video: "webky-video",
+  league: "liga",
+  break: "pauza",
+  ending: "ending"
+};
+function podcastSceneFromSlug(slug) {
+  const entry = Object.entries(PODCAST_SCENE_SLUGS).find(([, value]) => value === slug);
+  return entry ? entry[0] : null;
+}
+var isLeagueView = (value) => typeof value === "string" && PODCAST_LEAGUE_VIEWS.includes(value);
+var isScene = (value) => typeof value === "string" && PODCAST_SCENES.includes(value);
+var text = (value) => typeof value === "string" && value.trim() ? value : null;
+function parsePodcastProgram(raw) {
+  const row = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const guests = Array.isArray(row.guests) ? row.guests : [];
+  const league = row.league && typeof row.league === "object" && !Array.isArray(row.league) ? row.league : {};
+  const week = Number(league.week);
+  const page = Number(league.page);
+  return {
+    league: {
+      view: isLeagueView(league.view) ? league.view : "standings",
+      teamId: text(league.teamId),
+      week: Number.isInteger(week) && week > 0 ? week : null,
+      page: Number.isInteger(page) && page > 0 ? page : 1,
+      webcams: league.webcams === true,
+      gameId: text(league.gameId)
+    },
+    scene: isScene(row.scene) ? row.scene : "opening",
+    title: text(row.title),
+    countdownTo: text(row.countdownTo),
+    chatEnabled: row.chatEnabled !== false,
+    chatChannel: text(row.chatChannel),
+    updatedAt: text(row.updatedAt),
+    guests: guests.flatMap((item) => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) return [];
+      const guest = item;
+      const playerId = text(guest.playerId);
+      if (!playerId) return [];
+      return [
+        {
+          slot: Number(guest.slot),
+          playerId,
+          nick: text(guest.nick) ?? "Host",
+          avatarUrl: text(guest.avatarUrl),
+          nameStyle: toNameStyle(typeof guest.nameStyle === "string" ? guest.nameStyle : null),
+          webcamUrl: text(guest.webcamUrl)
+        }
+      ];
+    })
+  };
+}
+
+// ../Infernal-League/src/lib/podcast-actions.ts
+var podcast_actions_exports = {};
+__export(podcast_actions_exports, {
+  savePodcastSettings: () => savePodcastSettings,
+  setPodcastGuest: () => setPodcastGuest,
+  setPodcastLeague: () => setPodcastLeague,
+  setPodcastStreamTitle: () => setPodcastStreamTitle,
+  setPodcastWebcam: () => setPodcastWebcam,
+  setPodcastWebcamOn: () => setPodcastWebcamOn
+});
+
+// ../Infernal-League/src/lib/twitch/api.ts
+var HELIX = "https://api.twitch.tv/helix";
+var OAUTH = "https://id.twitch.tv/oauth2";
+function missingTwitchEnv() {
+  return ["TWITCH_CLIENT_ID", "TWITCH_CLIENT_SECRET", "TWITCH_WEBHOOK_SECRET"].filter(
+    (key) => !process.env[key]?.trim()
+  );
+}
+function twitchConfig() {
+  const missing = missingTwitchEnv();
+  if (missing.length > 0) {
+    throw new TwitchError(`Ve Vercelu chyb\xED ${missing.join(", ")}.`);
+  }
+  return {
+    clientId: process.env.TWITCH_CLIENT_ID.trim(),
+    clientSecret: process.env.TWITCH_CLIENT_SECRET.trim(),
+    webhookSecret: process.env.TWITCH_WEBHOOK_SECRET.trim()
+  };
+}
+var TwitchError = class extends Error {
+  constructor(message, status) {
+    super(message);
+    this.status = status;
+  }
+  status;
+};
+async function oauthToken(params) {
+  const response = await fetch(`${OAUTH}/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams(params),
+    cache: "no-store"
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.access_token) {
+    throw new TwitchError(`Twitch token: ${data.message ?? response.status}`, response.status);
+  }
+  return data;
+}
+var appToken = null;
+async function getAppToken() {
+  if (appToken && appToken.expiresAt > Date.now() + 6e4) return appToken.token;
+  const { clientId, clientSecret } = twitchConfig();
+  const data = await oauthToken({
+    client_id: clientId,
+    client_secret: clientSecret,
+    grant_type: "client_credentials"
+  });
+  appToken = { token: data.access_token, expiresAt: Date.now() + data.expires_in * 1e3 };
+  return appToken.token;
+}
+async function saveUserToken(production, token) {
+  if (!token.refresh_token) throw new TwitchError("Twitch nevr\xE1til refresh token.");
+  const supabase = createServiceClient();
+  const { error } = await supabase.from("twitch_tokens").upsert({
+    production,
+    access_token: token.access_token,
+    refresh_token: token.refresh_token,
+    expires_at: new Date(Date.now() + token.expires_in * 1e3).toISOString(),
+    updated_at: (/* @__PURE__ */ new Date()).toISOString()
+  });
+  if (error) throw new TwitchError(`Token se nepoda\u0159ilo ulo\u017Eit: ${error.message}`);
+}
+async function getUserToken(production, forceRefresh = false) {
+  const supabase = createServiceClient();
+  const { data } = await supabase.from("twitch_tokens").select("access_token, refresh_token, expires_at").eq("production", production).maybeSingle();
+  if (!data) throw new TwitchError("Kan\xE1l nen\xED p\u0159ipojen\xFD \u2014 p\u0159ipoj ho v adminu (Twitch).");
+  if (!forceRefresh && new Date(data.expires_at).getTime() > Date.now() + 6e4) {
+    return data.access_token;
+  }
+  const { clientId, clientSecret } = twitchConfig();
+  try {
+    const refreshed = await oauthToken({
+      client_id: clientId,
+      client_secret: clientSecret,
+      grant_type: "refresh_token",
+      refresh_token: data.refresh_token
+    });
+    await saveUserToken(production, { ...refreshed, refresh_token: refreshed.refresh_token ?? data.refresh_token });
+    return refreshed.access_token;
+  } catch (error) {
+    throw new TwitchError(
+      `P\u0159\xEDstup ke kan\xE1lu vypr\u0161el nebo byl odvol\xE1n \u2014 p\u0159ipoj kan\xE1l v adminu znovu. (${error.message})`
+    );
+  }
+}
+async function helix(auth, method, path, body, retried = false) {
+  const { clientId } = twitchConfig();
+  const token = auth.kind === "app" ? await getAppToken() : await getUserToken(auth.production, retried);
+  const response = await fetch(`${HELIX}${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Client-Id": clientId,
+      ...body === void 0 ? {} : { "Content-Type": "application/json" }
+    },
+    body: body === void 0 ? void 0 : JSON.stringify(body),
+    cache: "no-store"
+  });
+  if (response.status === 401 && !retried) {
+    if (auth.kind === "app") appToken = null;
+    return helix(auth, method, path, body, true);
+  }
+  if (response.status === 204) return void 0;
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new TwitchError(`Twitch API: ${data.message ?? response.status}`, response.status);
+  }
+  return data;
+}
+async function setChannelInfo(production, broadcasterId, info) {
+  await helix(
+    { kind: "user", production },
+    "PATCH",
+    `/channels?broadcaster_id=${encodeURIComponent(broadcasterId)}`,
+    {
+      ...info.title != null ? { title: info.title.slice(0, 140) } : {},
+      ...info.gameId != null ? { game_id: info.gameId } : {}
+    }
+  );
+}
+
+// ../Infernal-League/src/lib/twitch/title.ts
+var PRODUCTION = 1;
+var SCOPE = "channel:manage:broadcast";
+var RETRY_MS = 10 * 6e4;
+var TWITCH_CATEGORY = {
+  leagueOfLegends: "21779",
+  justChatting: "509658"
+};
+async function setManualStreamTitle(rawTitle, options = {}) {
+  const title = rawTitle.trim();
+  if (!title) return { error: "Zadej n\xE1zev." };
+  if (title.length > 140) return { error: "Twitch dovol\xED n\xE1zev nejv\xFD\u0161 140 znak\u016F." };
+  const supabase = createServiceClient();
+  const { data: integration } = await supabase.from("twitch_integrations").select("is_enabled, broadcaster_id, scopes").eq("production", PRODUCTION).maybeSingle();
+  if (!integration?.is_enabled || !integration.broadcaster_id) return { error: "Kan\xE1l nen\xED p\u0159ipojen\xFD." };
+  if (!integration.scopes.includes(SCOPE)) {
+    return { error: "Kan\xE1l nem\xE1 opr\xE1vn\u011Bn\xED m\u011Bnit n\xE1zev \u2014 p\u0159ipoj ho znovu v Admin \u2192 Twitch." };
+  }
+  try {
+    await setChannelInfo(PRODUCTION, integration.broadcaster_id, {
+      title,
+      gameId: options.category
+    });
+  } catch (caught) {
+    return { error: caught instanceof Error ? caught.message : String(caught) };
+  }
+  await supabase.from("twitch_integrations").update({
+    stream_title: title,
+    stream_title_set_at: (/* @__PURE__ */ new Date()).toISOString(),
+    stream_title_error: null,
+    auto_stream_title: false,
+    ...options.category ? { stream_category_id: options.category } : {}
+  }).eq("production", PRODUCTION);
+  return { error: null };
+}
+
+// ../Infernal-League/src/lib/podcast-actions.ts
+function readableError3(message) {
+  if (/row-level security|permission denied/i.test(message)) {
+    return "Na tuhle akci nem\xE1\u0161 opr\xE1vn\u011Bn\xED.";
+  }
+  if (/podcast_state_chat_channel_check/.test(message)) {
+    return "Twitch kan\xE1l m\u016F\u017Ee m\xEDt jen mal\xE1 p\xEDsmena, \u010D\xEDslice a podtr\u017E\xEDtko (3\u201325 znak\u016F).";
+  }
+  if (/podcast_guests_webcam_url_check/.test(message)) {
+    return "Odkaz na webku mus\xED za\u010D\xEDnat https://.";
+  }
+  if (/podcast_state_title_check/.test(message)) {
+    return "N\xE1zev d\xEDlu je moc dlouh\xFD, nejv\xFD\u0161 120 znak\u016F.";
+  }
+  return message.replace(/^.*?(?:ERROR|error):\s*/i, "").trim() || "N\u011Bco se nepovedlo.";
+}
+async function savePodcastSettings(settings) {
+  await requirePodcaster();
+  const supabase = await createSessionClient();
+  const { error } = await supabase.rpc("podcast_save_settings", {
+    p_title: settings.title,
+    // Funkce bere null jako „bez odpočtu"; generované typy to nevyjádří.
+    p_countdown_to: settings.countdownTo || null,
+    p_chat_enabled: settings.chatEnabled,
+    p_chat_channel: settings.chatChannel
+  });
+  if (error) return { ok: false, error: readableError3(error.message) };
+  return { ok: true };
+}
+async function setPodcastGuest(slot, playerId) {
+  await requirePodcaster();
+  const supabase = await createSessionClient();
+  const { error } = await supabase.rpc("podcast_set_guest", {
+    p_slot: slot,
+    // null = místo vyprázdnit.
+    p_player_id: playerId
+  });
+  if (error) return { ok: false, error: readableError3(error.message) };
+  return { ok: true };
+}
+async function setPodcastWebcam(slot, url) {
+  await requirePodcaster();
+  const supabase = await createSessionClient();
+  const { error } = await supabase.rpc("podcast_set_webcam", { p_slot: slot, p_url: url });
+  if (error) return { ok: false, error: readableError3(error.message) };
+  return { ok: true };
+}
+async function setPodcastStreamTitle(title) {
+  await requirePodcaster();
+  const result = await setManualStreamTitle(title, { category: TWITCH_CATEGORY.justChatting });
+  return result.error ? { ok: false, error: result.error } : { ok: true };
+}
+async function setPodcastLeague(view, teamId, week, page, webcams, gameId) {
+  await requirePodcaster();
+  const supabase = await createSessionClient();
+  const { error } = await supabase.rpc("podcast_set_league", {
+    p_view: view,
+    p_team_id: teamId,
+    p_week: week,
+    p_page: page,
+    p_webcams: webcams,
+    p_game_id: gameId
+  });
+  if (error) return { ok: false, error: readableError3(error.message) };
+  return { ok: true };
+}
+async function setPodcastWebcamOn(slot, on) {
+  await requirePodcaster();
+  const supabase = await createSessionClient();
+  const { error } = await supabase.rpc("podcast_set_webcam_on", { p_slot: slot, p_on: on });
+  if (error) return { ok: false, error: readableError3(error.message) };
+  return { ok: true };
+}
+
+// ../Infernal-League/src/lib/hub/scenarios.ts
+var import_react3 = __toESM(require_react());
+
+// ../Infernal-League/src/lib/hub/scenarios-model.ts
+var SCENARIO_MAX_MATCHES = 20;
+function buildScenarios(teams, matches) {
+  const size = teams.length;
+  const count = matches.length;
+  if (size === 0 || count === 0 || count > SCENARIO_MAX_MATCHES) return null;
+  const own = teams.map(() => []);
+  matches.forEach((match, index) => {
+    own[match.a].push(index);
+    own[match.b].push(index);
+  });
+  const outcomeCount = own.map((list) => 1 << list.length);
+  const best = own.map((_list, team) => new Int32Array(outcomeCount[team]).fill(1e6));
+  const bestSure = own.map((_list, team) => new Int32Array(outcomeCount[team]).fill(1e6));
+  const worst = own.map((_list, team) => new Int32Array(outcomeCount[team]).fill(0));
+  const worstBest = own.map((_list, team) => new Int32Array(outcomeCount[team]).fill(0));
+  const points = Int32Array.from(teams, (team) => team.points);
+  matches.forEach((match) => points[match.a] += 1);
+  const maxPoints = Math.max(...teams.map((team) => team.points)) + count + 1;
+  const tally = new Int32Array(maxPoints + 1);
+  const above = new Int32Array(maxPoints + 2);
+  let mask = 0;
+  const total = 1 << count;
+  for (let step = 0; step < total; step += 1) {
+    if (step > 0) {
+      const bit = 31 - Math.clz32(step & -step);
+      const match = matches[bit];
+      if (mask & 1 << bit) {
+        points[match.b] -= 1;
+        points[match.a] += 1;
+      } else {
+        points[match.a] -= 1;
+        points[match.b] += 1;
+      }
+      mask ^= 1 << bit;
+    }
+    tally.fill(0);
+    for (let team = 0; team < size; team += 1) tally[points[team]] += 1;
+    above[maxPoints + 1] = 0;
+    for (let value = maxPoints; value >= 0; value -= 1) above[value] = above[value + 1] + tally[value];
+    for (let team = 0; team < size; team += 1) {
+      let code = 0;
+      const list = own[team];
+      for (let j = 0; j < list.length; j += 1) {
+        const index = list[j];
+        const bWon = mask >> index & 1;
+        const won = matches[index].a === team ? bWon === 0 : bWon === 1;
+        if (won) code |= 1 << j;
+      }
+      const value = points[team];
+      const higher = above[value + 1];
+      const level = higher + tally[value];
+      if (higher + 1 < best[team][code]) best[team][code] = higher + 1;
+      if (level < bestSure[team][code]) bestSure[team][code] = level;
+      if (level > worst[team][code]) worst[team][code] = level;
+      if (higher + 1 > worstBest[team][code]) worstBest[team][code] = higher + 1;
+    }
+  }
+  const outcomes = teams.map((team, index) => {
+    const list = own[index];
+    return Array.from({ length: outcomeCount[index] }, (_unused, code) => {
+      const games = list.map((match, j) => ({
+        match,
+        opponent: matches[match].a === index ? matches[match].b : matches[match].a,
+        won: (code >> j & 1) === 1
+      }));
+      const newWins = games.filter((game) => game.won).length;
+      const rivals = [];
+      teams.forEach((rival, r) => {
+        if (r === index) return;
+        const winsVsOwn = games.filter((game) => game.opponent === r && !game.won).length;
+        const rest = own[r].filter((match) => matches[match].a !== index && matches[match].b !== index).length;
+        const min = rival.points + winsVsOwn;
+        rivals.push({ team: r, min, max: min + rest, winsVsOwn, rest });
+      });
+      return {
+        games,
+        points: team.points + newWins,
+        newWins,
+        bestRank: best[index][code],
+        bestSureRank: bestSure[index][code],
+        worstRank: worst[index][code],
+        worstBestRank: worstBest[index][code],
+        rivals
+      };
+    });
+  });
+  return { teams, matches, outcomes };
+}
+function placeStatus(outcome, place) {
+  if (outcome.worstRank <= place) return "sure";
+  if (outcome.bestRank > place) return "out";
+  if (outcome.bestSureRank <= place) return "points";
+  return "time";
+}
+function average(team) {
+  return team.timedWins > 0 ? team.winTimeSum / team.timedWins : null;
+}
+function placeConditions(data, teamIndex, outcome, place) {
+  const status = placeStatus(outcome, place);
+  const team = data.teams[teamIndex];
+  const P = outcome.points;
+  const result = {
+    status,
+    points: P,
+    clinch: null,
+    out: null,
+    ownAverage: outcome.newWins === 0 ? average(team) : null,
+    times: []
+  };
+  if (status === "sure" || status === "out") return result;
+  const surely = outcome.rivals.filter((rival) => rival.min >= P).length;
+  const free = place - 1 - surely;
+  const reach = outcome.rivals.filter((rival) => rival.min < P && rival.max >= P).map((rival) => ({ team: rival.team, wins: P - rival.min, of: rival.rest })).sort((x, y) => x.wins - y.wins || x.team - y.team);
+  if (status === "points" && free >= 0 && free < reach.length) result.clinch = { max: free, teams: reach };
+  const surelyAbove = outcome.rivals.filter((rival) => rival.min > P).length;
+  const need = place - surelyAbove;
+  const pass = outcome.rivals.filter((rival) => rival.min <= P && rival.max > P).map((rival) => ({ team: rival.team, wins: P + 1 - rival.min, of: rival.rest })).sort((x, y) => x.wins - y.wins || x.team - y.team);
+  if (outcome.worstBestRank > place && need > 0 && need <= pass.length) result.out = { min: need, teams: pass };
+  const k = outcome.newWins;
+  const ownAvg = average(team);
+  for (const rival of outcome.rivals) {
+    if (rival.min > P || rival.max < P) continue;
+    const other = data.teams[rival.team];
+    const otherAvg = average(other);
+    const w = P - other.points;
+    const fixedRival = w === 0;
+    if (k > 0 && fixedRival) {
+      const seconds = otherAvg == null ? null : ((team.timedWins + k) * otherAvg - team.winTimeSum) / k;
+      if (seconds == null || seconds >= SCENARIO_MIN_WIN_SECONDS)
+        result.times.push({ team: rival.team, kind: "beat", seconds, games: rival.rest });
+    } else if (k === 0 && !fixedRival && ownAvg != null) {
+      const seconds = ((other.timedWins + w) * ownAvg - other.winTimeSum) / w;
+      if (seconds >= SCENARIO_MIN_WIN_SECONDS) result.times.push({ team: rival.team, kind: "threat", seconds, games: w });
+    } else if (k === 0 && fixedRival) {
+      const ahead = ownAvg != null && (otherAvg == null || ownAvg <= otherAvg);
+      result.times.push({ team: rival.team, kind: ahead ? "ahead" : "behind", seconds: null, games: rival.rest });
+    }
+  }
+  result.times.sort((x, y) => (x.seconds ?? 1e9) - (y.seconds ?? 1e9));
+  return result;
+}
+var SCENARIO_MIN_WIN_SECONDS = 15 * 60;
+var SCENARIO_MAX_WIN_SECONDS = 50 * 60;
+function outcomeLabel(outcome) {
+  const wins = outcome.newWins;
+  const games = outcome.games.length;
+  if (games === 0) return "Bez z\xE1pasu";
+  if (games === 1) return wins ? "V\xFDhra" : "Prohra";
+  return `${wins}\u2013${games - wins}`;
+}
+
+// ../Infernal-League/src/lib/hub/scenarios.ts
+async function loadRows(supabase, splitId) {
+  const [matchesResult, pairingsResult, teamsResult, withdrawnResult] = await Promise.all([
+    supabase.from("matches").select(
+      "team_a_id, team_b_id, status, phase, winner_team_id, result_type, duration_seconds, is_tiebreak, scheduled_at, week"
+    ).eq("split_id", splitId).eq("is_published", true),
+    supabase.rpc("hub_regular_pairings", { p_split_id: splitId }),
+    supabase.from("teams").select(TEAM_SELECT).eq("split_id", splitId),
+    supabase.from("teams").select("id, withdrawn_at").eq("split_id", splitId)
+  ]);
+  const published = matchesResult.data ?? [];
+  const pairings = (pairingsResult.data ?? []).map((pairing) => ({
+    team_a_id: pairing.team_a_id,
+    team_b_id: pairing.team_b_id,
+    status: pairing.status,
+    phase: "regular",
+    winner_team_id: null,
+    result_type: null,
+    duration_seconds: null,
+    is_tiebreak: false,
+    scheduled_at: null,
+    week: pairing.week
+  }));
+  const withdrawn = new Set(
+    (withdrawnResult.data ?? []).filter((team) => team.withdrawn_at != null).map((team) => team.id)
+  );
+  const teams = (teamsResult.data ?? []).flatMap((team) => {
+    const summary = toTeamSummary(team);
+    return summary && !withdrawn.has(summary.id) ? [summary] : [];
+  });
+  const regular = [...published, ...pairings].filter(
+    (match) => match.phase === "regular" && !match.is_tiebreak
+  );
+  return { teams, regular };
+}
+var isOpenMatch = (match) => match.status === "scheduled" || match.status === "live";
+function pragueDate(value) {
+  return value.toLocaleDateString("sv-SE", { timeZone: "Europe/Prague" });
+}
+var scenariosOpen = (0, import_react3.cache)(async (split) => {
+  if (split.phase !== "regular_season") return false;
+  const supabase = await createSessionClient();
+  const { data } = await supabase.from("matches").select("scheduled_at, status, week, phase, is_tiebreak").eq("split_id", split.id).eq("is_published", true).eq("phase", "regular");
+  const rows = data ?? [];
+  if (!rows.some((row) => !row.is_tiebreak && (row.status === "scheduled" || row.status === "live")))
+    return false;
+  const lastWeek = rows.filter((row) => row.week === split.regularSeasonWeeks && row.scheduled_at).map((row) => row.scheduled_at).sort()[0];
+  if (!lastWeek) return false;
+  const firstDay = /* @__PURE__ */ new Date(`${pragueDate(new Date(lastWeek))}T12:00:00Z`);
+  const back = (firstDay.getUTCDay() - 5 + 7) % 7 || 7;
+  firstDay.setUTCDate(firstDay.getUTCDate() - back);
+  const friday = firstDay.toISOString().slice(0, 10);
+  return pragueDate(/* @__PURE__ */ new Date()) >= friday;
+});
+async function getScenarios(split, supabase) {
+  const { teams, regular } = await loadRows(supabase, split.id);
+  if (teams.length === 0) return null;
+  const index = new Map(teams.map((team, position) => [team.id, position]));
+  const base = teams.map((team) => ({
+    id: team.id,
+    name: team.name,
+    logoUrl: team.logoUrl,
+    points: 0,
+    timedWins: 0,
+    winTimeSum: 0
+  }));
+  const upcoming = [];
+  for (const match of regular) {
+    const a = match.team_a_id ? index.get(match.team_a_id) : void 0;
+    const b = match.team_b_id ? index.get(match.team_b_id) : void 0;
+    if (match.status === "finished" || match.status === "forfeit") {
+      const winner2 = match.winner_team_id ? index.get(match.winner_team_id) : void 0;
+      if (winner2 == null) continue;
+      base[winner2].points += 1;
+      if (match.result_type === "played" && match.duration_seconds != null) {
+        base[winner2].timedWins += 1;
+        base[winner2].winTimeSum += match.duration_seconds;
+      }
+    } else if (isOpenMatch(match) && a != null && b != null) {
+      upcoming.push({ a, b, scheduledAt: match.scheduled_at });
+    }
+  }
+  if (upcoming.length === 0 || upcoming.length > SCENARIO_MAX_MATCHES) return null;
+  const data = buildScenarios(base, upcoming);
+  if (!data) return null;
+  const avg = (team) => team.timedWins ? team.winTimeSum / team.timedWins : Infinity;
+  const order = base.map((_team, position) => position).sort((x, y) => base[y].points - base[x].points || avg(base[x]) - avg(base[y]) || (base[x].id < base[y].id ? -1 : 1));
+  const destinations = seedDestinationMap(split.playoffFormat);
+  const direct = [...destinations.values()].filter((destination) => destination === "direct").length;
+  return {
+    data,
+    order,
+    directPositions: direct || null,
+    qualifyingPositions: split.playoffFormat ? qualifyingTeams(split.playoffFormat) : null,
+    destinations: [...destinations],
+    remainingMatches: upcoming.length
+  };
+}
+
+// ../Infernal-League/src/lib/podcast-league.ts
+var ROLE_ORDER2 = ["top", "jungle", "mid", "adc", "support", "fill"];
+var PLAYOFF_ORDER = ["play_in", "r16", "qf", "sf", "final"];
+async function loadLeagueBoard(state) {
+  const split = await getSplitContext();
+  if (!split) {
+    return { kind: "empty", title: "Liga", message: "Te\u010F neb\u011B\u017E\xED \u017E\xE1dn\xFD split." };
+  }
+  switch (state.view) {
+    case "standings": {
+      const rows = await getStandings(split.id);
+      if (rows.length === 0) return empty("Tabulka", "Tabulka se uk\xE1\u017Ee po prvn\xEDch z\xE1pasech.");
+      const pages = Math.ceil(rows.length / PODCAST_STANDINGS_PAGE_SIZE);
+      const page = Math.min(Math.max(state.page, 1), pages);
+      return {
+        kind: "standings",
+        rows: rows.slice((page - 1) * PODCAST_STANDINGS_PAGE_SIZE, page * PODCAST_STANDINGS_PAGE_SIZE),
+        page,
+        pages,
+        destinations: [...seedDestinationMap(split.playoffFormat)]
+      };
+    }
+    case "schedule_week":
+    case "results_week": {
+      const results = state.view === "results_week";
+      const weeks = await getSplitWeeks(split.id);
+      const week = state.week ?? (results ? currentWeek(split, weeks) : nextWeek(split, weeks));
+      const info = weeks.find((item) => item.week === week);
+      const matches = await getSchedule(split, {
+        round: `week-${week}`,
+        playoffWindow: info?.isPlayoff ? { from: info.startsAt, to: info.endsAt } : void 0,
+        teamId: null,
+        state: results ? "finished" : "all",
+        production: null
+      });
+      const title = `${results ? "V\xFDsledky" : "Rozpis"} \xB7 ${weekTitle(week, info, matches)}`;
+      if (matches.length === 0) {
+        return empty(
+          title,
+          results ? "V tomhle t\xFDdnu je\u0161t\u011B nic nedohr\xE1no." : "Rozpis t\xFDdne je\u0161t\u011B nen\xED zve\u0159ejn\u011Bn\xFD."
+        );
+      }
+      return { kind: "matches", title, results, matches };
+    }
+    case "team_schedule": {
+      const data = await loadData(split.id);
+      const team = data.teams.find((item) => item.id === state.teamId);
+      if (!team) return empty("Rozpis t\xFDmu", "Ve studiu vyber t\xFDm.");
+      const matches = await getSchedule(split, {
+        round: null,
+        teamId: team.id,
+        state: "all",
+        production: null
+      });
+      if (matches.length === 0) return empty(`Rozpis \xB7 ${team.name}`, "Rozpis t\xFDmu je\u0161t\u011B nen\xED zve\u0159ejn\u011Bn\xFD.");
+      const groups = /* @__PURE__ */ new Map();
+      for (const match of matches) {
+        const regular = match.phase === "regular";
+        const key = regular ? `w${match.week ?? 0}` : match.phase;
+        const order = regular ? match.week ?? 0 : 100 + PLAYOFF_ORDER.indexOf(match.phase);
+        const label = regular ? `Week ${match.week ?? "?"}` : ROUND_LABELS_CS[match.phase] ?? "Playoffs";
+        const group = groups.get(key) ?? { order, label, matches: [] };
+        group.matches.push(match);
+        groups.set(key, group);
+      }
+      return {
+        kind: "team_schedule",
+        team,
+        groups: [...groups.values()].sort((a, b) => a.order - b.order).map(({ label, matches: list }) => ({ label, matches: list }))
+      };
+    }
+    case "bracket": {
+      const playoffs = await getPlayoffs(split, await getStandings(split.id));
+      if (!playoffs.rounds) return empty("Playoffs", "Bracket se zve\u0159ejn\xED po z\xE1kladn\xED \u010D\xE1sti.");
+      const data = await loadData(split.id);
+      return {
+        kind: "bracket",
+        rounds: playoffs.rounds,
+        logos: Object.fromEntries(data.teams.map((team) => [team.id, team.logoUrl]))
+      };
+    }
+    case "roster": {
+      const data = await loadData(split.id);
+      const team = data.teams.find((item) => item.id === state.teamId);
+      if (!team) return empty("Soupiska", "Ve studiu vyber t\xFDm.");
+      const players = data.rosters.filter((player) => player.teamId === team.id).sort((a, b) => ROLE_ORDER2.indexOf(a.role) - ROLE_ORDER2.indexOf(b.role));
+      return { kind: "roster", team, players, budget: data.budget };
+    }
+    case "pots": {
+      const data = await loadData(split.id);
+      if (data.pots.length === 0) return empty("Ko\u0161e tierlistu", "Ko\u0161e je\u0161t\u011B nejsou zve\u0159ejn\u011Bn\xE9.");
+      const teamById = new Map(data.teams.map((team) => [team.id, team]));
+      const pots = [1, 2, 3, 4].map((pot) => ({
+        pot,
+        teams: data.pots.filter((entry) => entry.pot === pot).map((entry) => teamById.get(entry.teamId)).filter((team) => team != null)
+      }));
+      return { kind: "pots", pots };
+    }
+    case "fantasy": {
+      const data = await loadData(split.id);
+      if (data.fantasy.length === 0) return empty("Fantasy", "Do fantasy se zat\xEDm nikdo nezapojil.");
+      return { kind: "leaderboard", title: "Fantasy \xB7 top 10", rows: data.fantasy };
+    }
+    case "pickem": {
+      const data = await loadData(split.id);
+      if (data.pickem.length === 0) return empty("Pick'em", "Pick'em zat\xEDm nikdo netipoval.");
+      return { kind: "leaderboard", title: "Pick'em \xB7 top 10", rows: data.pickem };
+    }
+    case "game_stats":
+      return loadGameBoard(split.id, state.gameId);
+    case "scenarios":
+      return loadScenarioBoard(split, state.teamId);
+  }
+}
+async function loadGameBoard(splitId, gameId) {
+  const id = gameId ?? (await loadPodcastGameOptions(splitId))[0]?.id ?? null;
+  if (!id) return empty("Statistiky hry", "Zat\xEDm nen\xED \u017E\xE1dn\xE1 potvrzen\xE1 hra.");
+  const supabase = createPublicClient();
+  const [game, { data: row }] = await Promise.all([
+    loadGameStats(supabase, null, id),
+    supabase.from("games").select("match_id").eq("id", id).maybeSingle()
+  ]);
+  const { data: match } = row ? await supabase.from("matches").select("format, phase, week, team_a_id, score_a, score_b").eq("id", row.match_id).maybeSingle() : { data: null };
+  if (!game || !match) return empty("Statistiky hry", "Statistiky hry je\u0161t\u011B nejsou potvrzen\xE9.");
+  const score = (teamId) => teamId === match.team_a_id ? match.score_a : match.score_b;
+  return {
+    kind: "game_stats",
+    game,
+    format: match.format,
+    round: roundLabel(match.phase, match.week),
+    series: { blue: score(game.blue.team.id), red: score(game.red.team.id) }
+  };
+}
+async function loadScenarioBoard(split, teamId) {
+  const scenarios = await getScenarios(split, createPublicClient());
+  if (!scenarios) return empty("Sc\xE9n\xE1\u0159e", "Sc\xE9n\xE1\u0159e se po\u010D\xEDtaj\xED jen v posledn\xEDm t\xFDdnu z\xE1kladn\xED \u010D\xE1sti.");
+  const { data, directPositions, qualifyingPositions } = scenarios;
+  const team = data.teams.findIndex((item) => item.id === teamId);
+  if (team < 0) return empty("Sc\xE9n\xE1\u0159e", "Ve studiu vyber t\xFDm.");
+  const outcomes = data.outcomes[team];
+  const canWin = outcomes.some((outcome) => placeStatus(outcome, 1) !== "out");
+  const limits = [
+    canWin ? { label: "1. m\xEDsto", place: 1, priority: 3 } : null,
+    directPositions ? { label: `Top ${directPositions}`, place: directPositions, priority: 1 } : null,
+    qualifyingPositions ? { label: "Play-off", place: qualifyingPositions, priority: 2 } : null
+  ].filter((item) => item != null);
+  const byPriority = [...limits].sort((x, y) => x.priority - y.priority);
+  return {
+    kind: "scenarios",
+    team: { name: data.teams[team].name, logoUrl: data.teams[team].logoUrl },
+    logos: data.teams.map((item) => item.logoUrl),
+    // Od nejlepšího výsledku: 2–0 nahoře, prohry dole.
+    rows: [...outcomes].sort((x, y) => y.newWins - x.newWins).map((outcome) => {
+      const marks = limits.map((limit) => ({ label: limit.label, status: placeStatus(outcome, limit.place) }));
+      const open = byPriority.find((limit) => {
+        const status = placeStatus(outcome, limit.place);
+        return status === "points" || status === "time";
+      });
+      return {
+        label: outcomeLabel(outcome),
+        points: outcome.points,
+        games: outcome.games.map((game) => ({ opponent: game.opponent, won: game.won })),
+        marks,
+        focus: open ? placeConditions(data, team, outcome, open.place) : null
+      };
+    })
+  };
+}
+async function loadPodcastGameOptions(splitId) {
+  const supabase = createPublicClient();
+  const { data: matches } = await supabase.from("matches").select(
+    `id, format, phase, week, scheduled_at,
+       team_a:teams!matches_team_a_id_fkey ( tag, name ),
+       team_b:teams!matches_team_b_id_fkey ( tag, name )`
+  ).eq("split_id", splitId).eq("is_published", true).in("status", ["finished", "forfeit"]).order("scheduled_at", { ascending: false });
+  if (!matches?.length) return [];
+  const { data: games } = await supabase.from("games").select("id, match_id, game_number").eq("status", "confirmed").in(
+    "match_id",
+    matches.map((match) => match.id)
+  );
+  const short = (team) => team?.tag || team?.name || "TBD";
+  return matches.flatMap(
+    (match) => (games ?? []).filter((game) => game.match_id === match.id).sort((a, b) => b.game_number - a.game_number).map((game) => ({
+      id: game.id,
+      label: `${roundLabel(match.phase, match.week)} \xB7 ${short(match.team_a)} vs ${short(match.team_b)}` + (match.format === "BO1" ? "" : ` \xB7 Game ${game.game_number}`)
+    }))
+  );
+}
+function roundLabel(phase, week) {
+  return phase === "regular" ? `Week ${week ?? "?"}` : ROUND_LABELS_CS[phase] ?? "Playoffs";
+}
+function empty(title, message) {
+  return { kind: "empty", title, message };
+}
+function currentWeek(split, weeks) {
+  if (weeks.length === 0) return split.currentWeek ?? 1;
+  const now = Date.now();
+  if (now < Date.parse(weeks[0].startsAt)) return weeks[0].week;
+  const running = weeks.find((item) => now < Date.parse(item.endsAt));
+  return (running ?? weeks[weeks.length - 1]).week;
+}
+function nextWeek(split, weeks) {
+  if (weeks.length === 0) {
+    return split.currentWeek ? Math.min(split.currentWeek + 1, split.regularSeasonWeeks) : 1;
+  }
+  if (Date.now() < Date.parse(weeks[0].startsAt)) return weeks[0].week;
+  return Math.min(currentWeek(split, weeks) + 1, weeks[weeks.length - 1].week);
+}
+function weekTitle(week, info, matches) {
+  if (!info?.isPlayoff) return `Week ${week}`;
+  const rounds = PLAYOFF_ORDER.filter((phase) => matches.some((match) => match.phase === phase));
+  if (rounds.length === 0) return `Week ${week} \xB7 Playoff`;
+  return rounds.map((phase) => ROUND_LABELS_CS[phase]).join(" \xB7 ");
+}
+async function loadData(splitId) {
+  const { data } = await createPublicClient().rpc("podcast_league_data", { p_split_id: splitId });
+  const raw = data && typeof data === "object" && !Array.isArray(data) ? data : {};
+  const list = (value) => Array.isArray(value) ? value : [];
+  const num2 = (value) => typeof value === "number" ? value : null;
+  const str = (value) => typeof value === "string" && value ? value : null;
+  const leaderboard = (value) => list(value).map((row) => ({
+    rank: num2(row.rank),
+    name: str(row.name) ?? "Hr\xE1\u010D",
+    avatarUrl: str(row.avatarUrl),
+    points: num2(row.points) ?? 0
+  }));
+  return {
+    budget: num2(raw.budget),
+    teams: list(raw.teams).map((row) => ({
+      id: String(row.id),
+      name: str(row.name) ?? "\u2014",
+      tag: str(row.tag) ?? "",
+      logoUrl: teamLogoUrl(
+        str(row.logoBucket) && str(row.logoPath) ? { bucket: String(row.logoBucket), path: String(row.logoPath), alt: null } : null
+      ),
+      spent: num2(row.spent),
+      remaining: num2(row.remaining)
+    })),
+    rosters: list(raw.rosters).map((row) => ({
+      teamId: String(row.teamId),
+      playerId: String(row.playerId),
+      nick: str(row.nick) ?? "\u2014",
+      role: str(row.role) ?? "fill",
+      isCaptain: row.isCaptain === true,
+      avatarUrl: str(row.avatarUrl),
+      rankTier: str(row.rankTier),
+      price: num2(row.price)
+    })),
+    pots: list(raw.pots).map((row) => ({ teamId: String(row.teamId), pot: num2(row.pot) ?? 0 })),
+    fantasy: leaderboard(raw.fantasy),
+    pickem: leaderboard(raw.pickem)
+  };
+}
+
+// scenes-src/podcast.ts
+async function loadPodcastScene(scene) {
+  const podcastScene = podcastSceneFromSlug(PODCAST_SCENE_SLUGS[scene] ?? "");
+  if (!podcastScene) throw new Error(`Nezn\xE1m\xE1 sc\xE9na podcastu '${scene}'.`);
+  const supabase = createPublicClient();
+  const { data, error } = await supabase.rpc("podcast_program");
+  if (error) throw new Error(error.message);
+  const program = parsePodcastProgram(data);
+  const supporters = podcastScene === "ending" ? await supabase.rpc("supporter_ending_screen_names").then(
+    ({ data: rows, error: problem }) => problem || !rows ? [] : rows.map((row) => ({ name: row.display_name, tier: row.tier }))
+  ) : [];
+  const league = podcastScene === "league" ? await loadLeagueBoard(program.league) : null;
+  return { podcast: true, scene: podcastScene, program, supporters, league };
+}
+async function loadPodcastStudio() {
+  const user = await getCurrentUser();
+  if (!user) return { signedIn: false };
+  if (!await canPodcast(user)) return { signedIn: true, allowed: false, nick: user.nick };
+  const supabase = await createSessionClient();
+  const [{ data: program }, { data: players }, { data: webcams }, split] = await Promise.all([
+    supabase.rpc("podcast_program"),
+    supabase.rpc("podcast_player_options"),
+    // Webky jdou zvlášť: patří k místu a program vydává jen obsazená místa.
+    supabase.rpc("podcast_webcams"),
+    getSplitContext()
+  ]);
+  const [{ data: teams }, games, splitWeeks] = split ? await Promise.all([
+    supabase.from("teams").select("id, name").eq("split_id", split.id).order("name"),
+    loadPodcastGameOptions(split.id),
+    getSplitWeeks(split.id)
+  ]) : [{ data: [] }, [], []];
+  return {
+    signedIn: true,
+    allowed: true,
+    nick: user.nick,
+    studio: {
+      program: parsePodcastProgram(program),
+      players: (players ?? []).map((row) => ({ id: row.player_id, nick: row.nick })),
+      webcams: (webcams ?? []).map((row) => ({
+        slot: row.slot,
+        url: row.webcam_url ?? "",
+        on: row.webcam_on
+      })),
+      teams: teams ?? [],
+      weeks: splitWeeks.map((item) => ({
+        week: item.week,
+        label: item.isPlayoff ? `Week ${item.week} \xB7 Playoff` : `Week ${item.week}`
+      })),
+      games
+    }
+  };
+}
+var webUrl = "";
+function setPodcastWebUrl(url) {
+  webUrl = url.replace(/\/+$/, "");
+}
+async function setPodcastStreamTitle2(title) {
+  const supabase = await createSessionClient();
+  const { data } = await supabase.auth.getSession();
+  const token = data?.session?.access_token;
+  if (!token) return { ok: false, error: "Nejsi v Agentovi p\u0159ihl\xE1\u0161en\xFD." };
+  if (!webUrl) return { ok: false, error: "Agent nezn\xE1 adresu webu." };
+  try {
+    const response = await fetch(`${webUrl}/api/podcast/stream-title`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ title })
+    });
+    const body = await response.json().catch(() => ({}));
+    return response.ok ? { ok: true } : { ok: false, error: body.error ?? `Web odpov\u011Bd\u011Bl ${response.status}.` };
+  } catch (error) {
+    return { ok: false, error: `Web neodpov\xEDd\xE1: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+var PODCAST_ACTIONS = { ...podcast_actions_exports, setPodcastStreamTitle: setPodcastStreamTitle2 };
+
 // scenes-src/studio.ts
 var STUDIO_ACTIONS = {
   "lib/admin/broadcast-actions": broadcast_actions_exports,
   "lib/admin/caster-control-actions": caster_control_actions_exports,
-  "lib/production-claim-actions": production_claim_actions_exports
+  "lib/production-claim-actions": production_claim_actions_exports,
+  "lib/podcast-actions": PODCAST_ACTIONS
 };
 function localScenePath(slug, scene) {
   return `/scenes/${slug}/${OBS_SCENE_SLUGS[scene]}`;
@@ -4273,6 +5483,7 @@ async function loadPanel(production) {
 }
 function configure(options) {
   process.env.NEXT_PUBLIC_SUPABASE_URL = options.supabaseUrl;
+  if (options.webUrl) setPodcastWebUrl(options.webUrl);
 }
 async function loadProgram(production) {
   const { data, error } = await createPublicClient().from("broadcast_program").select("context, event_id, countdown_override, refresh_token").eq("production", production).maybeSingle();
@@ -4293,14 +5504,18 @@ function loadScene(scene, production, program, options = {}) {
 }
 export {
   PANEL_SCENE,
+  PODCAST_SCENE_SLUGS,
   SCENE_SLUGS,
   STUDIO_ACTIONS,
   configure,
   forgetCurrentUser,
   loadPanel,
+  loadPodcastScene,
+  loadPodcastStudio,
   loadProgram,
   loadScene,
   loadStudio,
+  podcastSceneFromSlug,
   sceneFromSlug,
   setSceneClients
 };

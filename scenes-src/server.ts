@@ -15,6 +15,8 @@ export { setSceneClients };
 export type { SceneData };
 export { forgetCurrentUser } from "@/lib/auth";
 export { loadStudio, STUDIO_ACTIONS } from "./studio";
+export { loadPodcastScene, loadPodcastStudio, PODCAST_SCENE_SLUGS, podcastSceneFromSlug } from "./podcast";
+import { setPodcastWebUrl } from "./podcast";
 
 /**
  * Panely casterů — průhledná vrstva nad scénami (`/twitch/panel` na webu).
@@ -49,9 +51,13 @@ export async function loadPanel(production: 1 | 2): Promise<{
   };
 }
 
-/** Adresa Supabase pro `assetUrl` webu (čte ji z env za běhu). */
-export function configure(options: { supabaseUrl: string }): void {
+/**
+ * Adresa Supabase pro `assetUrl` webu (čte ji z env za běhu) a adresa webu
+ * pro název streamu z podcast studia.
+ */
+export function configure(options: { supabaseUrl: string; webUrl?: string }): void {
   process.env.NEXT_PUBLIC_SUPABASE_URL = options.supabaseUrl;
+  if (options.webUrl) setPodcastWebUrl(options.webUrl);
 }
 
 export interface ProgramState {

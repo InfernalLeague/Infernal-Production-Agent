@@ -64,6 +64,26 @@ export async function requireProducer(): Promise<AdminUser> {
   return user;
 }
 
+/** Smí uživatel do podcast studia? Admin nebo člen týmu s rolí Podcaster (jako web). */
+export async function canPodcast(user: AdminUser | null): Promise<boolean> {
+  if (!user) return false;
+  if (user.roles.includes("admin")) return true;
+  const supabase = await createSessionClient();
+  const { data } = await supabase
+    .from("staff_role_members")
+    .select("role_key")
+    .eq("user_id", user.id)
+    .eq("role_key", "podcaster");
+  return (data ?? []).length > 0;
+}
+
+export async function requirePodcaster(): Promise<AdminUser> {
+  const user = await getCurrentUser();
+  if (!user) throw new Error("Nejsi v Agentovi přihlášený — přihlas se přes Discord.");
+  if (!(await canPodcast(user))) throw new Error("Podcast studio je pro podcastery a admina.");
+  return user;
+}
+
 export async function requireAdmin(): Promise<AdminUser> {
   const user = await getCurrentUser();
   if (!user?.roles.includes("admin")) throw new Error("Tahle akce je jen pro admina.");

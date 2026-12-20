@@ -274,6 +274,14 @@ class AgentAuth extends EventEmitter {
   producerClient(): SupabaseClient | null {
     return this.status.state === "ok" ? this.supabase() : null;
   }
+
+  /**
+   * Klient kohokoli přihlášeného, i bez role produkce (podcaster). Pro
+   * studia, kde roli hlídá databáze (`is_producer()`, role Podcaster).
+   */
+  sessionClient(): SupabaseClient | null {
+    return this.status.state === "ok" || this.status.state === "noRole" ? this.supabase() : null;
+  }
 }
 
 export const auth = new AgentAuth();

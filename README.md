@@ -159,6 +159,25 @@ to všechno je v Agentovi: tlačítko **Studio** v horní liště dashboardu
 
 Na webu zůstává **Admin → Produkce** (zápasy, slideshow), Caster HUB a Caster desk.
 
+## Podcast studio (dřív `/podcast` na webu)
+
+Tlačítko **Podcast** v horní liště dashboardu (`http://127.0.0.1:4700/podcast`):
+název dílu, odpočet, Twitch chat, hosté a jejich webky, ligová scéna, náhledy
+a adresy scén. Scény podcastu skládá Agent stejně jako scény produkce:
+
+- v OBS `http://127.0.0.1:4700/scenes/podcast/<scéna>` — slugy `opening`,
+  `webky`, `webky-video`, `liga`, `pauza`, `ending` (stejné jako dřív na webu,
+  stačí v OBS přepsat začátek adresy),
+- signál je realtime kanál `podcast` (stejný jako dřív `PodcastLive` webu),
+  každá změna ve studiu překreslí všechny scény podcastu.
+
+Do studia smí admin a člen týmu s rolí **Podcaster** — přihlášený přes Discord
+v Agentovi; role produkce k tomu potřeba není (Agent pak na dashboardu hlásí
+„Nemáš roli produkce", podcast ale jede). Zápisy jdou přímo do databáze
+(`podcast_*` RPC hlídají roli). **Jedinou výjimkou je název streamu na Twitchi**:
+Twitch API s tokenem kanálu zná jen web, takže tlačítko *Nastavit na Twitchi*
+volá `POST <web>/api/podcast/stream-title` s tokenem přihlášeného uživatele.
+
 ### Build a aktualizace scén a studia
 
 Scény a studio jsou v gitu jako **snímek** `scenes-dist/` — release (i v CI)
@@ -181,7 +200,8 @@ sousedního repa webu a rovnou je nainstaluje:
   prázdné náhrady.
 
 **Snímek je stav webu v okamžiku buildu.** Když se na webu změní vzhled scén
-nebo studia, dotazy v `scene-data.ts` / `lib/admin/broadcast.ts` (nebo
+nebo studií, dotazy v `scene-data.ts` / `lib/admin/broadcast.ts` /
+`lib/podcast*.ts` (nebo
 databáze, na kterou sahají): `npm run build:scenes`, commit `scenes-dist`
 a release Agenta. Do té doby jede Agent s předchozím snímkem.
 Fonty se mění jen výjimečně: `node scripts/fetch-scene-fonts.mjs`.

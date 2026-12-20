@@ -45,3 +45,11 @@ test("signál jiné produkce scénu nechá být", () => {
   hub.handleSignal(2, false, {});
   assert.deepEqual(refreshed, []);
 });
+
+test("signál podcastu překreslí všechny scény podcastu, ligové ne", () => {
+  const { hub, internal, refreshed } = hubWith(["waiting"]);
+  internal.entry(0, "webcams", false).clients.add({ send: () => undefined, ping: () => undefined });
+  internal.entry(0, "league", false).clients.add({ send: () => undefined, ping: () => undefined });
+  hub.handleSignal(0, false, { refresh_token: 9 });
+  assert.deepEqual(refreshed, ["webcams", "league"]);
+});

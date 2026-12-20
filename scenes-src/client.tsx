@@ -15,13 +15,14 @@ import { ObsReplay } from "@/components/broadcast/ObsReplay";
 import { PanelLayer } from "@/components/broadcast/PanelLayer";
 import { SceneRenderer } from "@/components/broadcast/SceneRenderer";
 import { BroadcastDraftSound } from "@/components/champion-draft/BroadcastDraftSound";
+import { PodcastOverlay } from "@/components/podcast/PodcastOverlay";
 import type { SceneData } from "@/lib/broadcast/scene-data";
 import type { BroadcastScene } from "@/lib/supabase/database.types";
 
 interface Boot {
   platform: string;
   slug: string;
-  /** Scéna, nebo `panel` (panely casterů). */
+  /** Scéna, `panel` (panely casterů), nebo u `platform: "podcast"` scéna podcastu. */
   scene: BroadcastScene | "panel";
   preview: boolean;
   demo: boolean;
@@ -34,8 +35,11 @@ interface PanelData {
   hideAt: string | null;
 }
 
+/** Data scény podcastu (`/scenes/podcast/<scéna>`, scenes-src/podcast.ts). */
+type PodcastData = Omit<Parameters<typeof PodcastOverlay>[0], "preview"> & { podcast: true };
+
 type Message =
-  | { type: "data"; version: number; data: SceneData | PanelData }
+  | { type: "data"; version: number; data: SceneData | PanelData | PodcastData }
   | { type: "reload" }
   | { type: "error"; message: string };
 
@@ -55,7 +59,7 @@ function socketUrl(): string {
 const RETRY_MS = [2000, 4000, 8000, 15000];
 
 function Scene() {
-  const [data, setData] = useState<SceneData | PanelData | null>(null);
+  const [data, setData] = useState<SceneData | PanelData | PodcastData | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
 
   useEffect(() => {
@@ -102,6 +106,18 @@ function Scene() {
     return boot.preview && problem ? <p style={{ color: "#f87171", padding: 32 }}>{problem}</p> : null;
   }
 
+  if (boot.platform === "podcast") {
+    const podcast = data as PodcastData;
+    return (
+      <PodcastOverlay
+        scene={podcast.scene}
+        program={podcast.program}
+        supporters={podcast.supporters}
+        league={podcast.league}
+        preview={boot.preview}
+      />
+    );
+  }
   if (boot.scene === "panel") return <Panel data={data as PanelData} />;
   const scene = data as SceneData;
 

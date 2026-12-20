@@ -14,23 +14,32 @@ import { isPlatform, PLATFORM_PRODUCTION } from "./signals.js";
  *  - `/studio`                    → studio Twitche
  *  - `/studio/<twitch|kick>`      stránka studia (`?demo=1` zkušební data)
  *  - `/api/studio/<platforma>`    data studia (jako producent přihlášený v Agentovi)
- *  - `POST /api/studio/action`    server akce webu (most z komponent studia)
+ *  - `/podcast`                   podcast studio (dřív `/podcast` na webu)
+ *  - `/api/podcast`               data podcast studia
+ *  - `POST /api/studio/action`    server akce webu (most z komponent obou studií)
  *
  * Studio čte a zapisuje přímo do databáze jako přihlášený producent, tytéž
- * RPC jako dřív web. Web se při ovládání vůbec nevolá.
+ * RPC jako dřív web. Web se při ovládání vůbec nevolá — s jedinou výjimkou:
+ * název streamu z podcast studia (Twitch API s tokenem kanálu má jen web).
+ *
+ * Do studií smí kdokoli přihlášený v Agentovi, i bez role produkce
+ * (podcaster); kdo co smí, hlídá databáze jako na webu.
  */
 export function mountStudio(app: express.Express): void {
   if (!scenesBuilt()) {
-    app.use(["/studio", "/api/studio"], (_req, res) =>
+    app.use(["/studio", "/api/studio", "/podcast", "/api/podcast"], (_req, res) =>
       res.status(404).type("text").send("Studio není zbuilděné — spusť 'npm run build:scenes'."),
     );
     return;
   }
 
   const stamp = encodeURIComponent(sceneBuildInfo().builtAt ?? String(Date.now()));
-  const shell = fs
-    .readFileSync(path.join(scenesDir(), "studio.html"), "utf8")
-    .replace(/(\/scenes\/assets\/[\w./-]+\.(?:js|css))"/g, `$1?v=${stamp}"`);
+  const page = (file: string) =>
+    fs
+      .readFileSync(path.join(scenesDir(), file), "utf8")
+      .replace(/(\/scenes\/assets\/[\w./-]+\.(?:js|css))"/g, `$1?v=${stamp}"`);
+  const shell = page("studio.html");
+  const podcastShell = page("podcast.html");
 
   app.get("/studio", (_req, res) => res.redirect("/studio/twitch"));
 
@@ -49,7 +58,7 @@ export function mountStudio(app: express.Express): void {
     if (!isPlatform(platform)) return res.status(404).json({ error: "Neznámá platforma." });
     try {
       const bundle = await sceneHub.studioBundle();
-      if (!auth.isReady()) bundle.forgetCurrentUser();
+      if (!auth.sessionClient()) bundle.forgetCurrentUser();
       res.set("Cache-Control", "no-store").json(
         await bundle.loadStudio(PLATFORM_PRODUCTION[platform], { demo: req.query.demo === "1" }),
       );
@@ -77,10 +86,10 @@ export function mountStudio(app: express.Express): void {
       const actions = Object.hasOwn(bundle.STUDIO_ACTIONS, module) ? bundle.STUDIO_ACTIONS[module] : undefined;
       const action = actions && Object.hasOwn(actions, name) ? actions[name] : undefined;
       if (typeof action !== "function") return res.status(404).json({ error: `Akce ${module}#${name} ve studiu není.` });
-      if (!auth.isReady()) return res.status(401).json({ error: "Nejsi v Agentovi přihlášený jako producent." });
+      if (!auth.sessionClient()) return res.status(401).json({ error: "Nejsi v Agentovi přihlášený." });
 
       const result: unknown = await (action as (...input: unknown[]) => Promise<unknown>)(...args);
-      if (name !== "heartbeatProduction") log.info(`Studio: ${name}`);
+      if (!/^(search|heartbeat)/.test(name)) log.info(`Studio: ${name}`);
       res.json({ result: result ?? null });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -89,5 +98,21 @@ export function mountStudio(app: express.Express): void {
     }
   });
 
-  log.info(`Studio produkce na  http://127.0.0.1:${config.port}/studio`);
+  app.get("/podcast", (_req, res) => {
+    res.type("html").set("Cache-Control", "no-store").send(podcastShell);
+  });
+
+  app.get("/api/podcast", async (_req, res) => {
+    try {
+      const bundle = await sceneHub.studioBundle();
+      if (!auth.sessionClient()) bundle.forgetCurrentUser();
+      res.set("Cache-Control", "no-store").json(await bundle.loadPodcastStudio());
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      log.warn(`Podcast studio: ${message}`);
+      res.status(500).json({ error: message });
+    }
+  });
+
+  log.info(`Studio produkce na  http://127.0.0.1:${config.port}/studio, podcast na /podcast`);
 }
