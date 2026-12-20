@@ -26,7 +26,7 @@
         <span class="hp" id="hpWeb" title="Web Infernal League"><i></i>Web</span>
       </div>
       <button id="prodSwitch" class="prod-pill" title="Změnit produkci">—</button>
-      <button id="settingsBtn" class="icon-btn" title="Napojení na web" aria-label="Napojení na web">⚙</button>
+      <button id="settingsBtn" class="icon-btn account-btn" title="Přihlášení" aria-label="Přihlášení"><span id="accountLabel">Přihlásit</span></button>
       <div class="menu">
         <button id="menuBtn" class="icon-btn" title="Další akce" aria-label="Další akce" aria-haspopup="true">⋯</button>
         <div id="menuList" class="menu-list" hidden>
@@ -40,7 +40,7 @@
     </div>
   </header>
 
-  <!-- Co je potřeba udělat (spusť LeagueBroadcast, token…) -->
+  <!-- Co je potřeba udělat (spusť LeagueBroadcast, přihlas se…) -->
   <div id="issue" class="issue" hidden></div>
 
   <main>
@@ -207,24 +207,20 @@
     </div>
   </div>
 
-  <!-- WEB SETTINGS MODAL -->
+  <!-- PŘIHLÁŠENÍ MODAL -->
   <div id="settingsModal" class="modal" hidden>
     <div class="modal-card">
       <div class="modal-head">
-        <h2>Napojení na web</h2>
+        <h2>Přihlášení</h2>
         <button id="closeSettings" class="modal-close" aria-label="Zavřít">✕</button>
       </div>
-      <p class="hint">Tokeny produkcí vystaví admin v adminu webu: System / Integrations → Production Agent. Agent použije token produkce, kterou vybereš v horní liště. Ukládají se jen v tomhle počítači.</p>
-      <div class="form-grid settings-grid">
-        <label>Adresa webu <input id="webUrl" placeholder="https://infernal-league.vercel.app" /></label>
-        <label>Token Twitch <input id="webTokenTwitch" type="password" autocomplete="off" placeholder="ilpa_…" /></label>
-        <label>Token Kick <input id="webTokenKick" type="password" autocomplete="off" placeholder="ilpa_…" /></label>
-      </div>
+      <p class="hint">Přihlas se stejným Discordem jako na webu. Pustí tě, jen když máš v lize roli produkce; Twitch i Kick pak vybíráš v horní liště. Přihlášení se ukládá šifrovaně jen v tomhle počítači.</p>
+      <div id="accountBox" class="account-box"></div>
       <div class="modal-actions">
         <p class="hint" id="settingsHint"></p>
         <div class="export-actions">
-          <button id="testWebBtn" class="btn btn-ghost">Otestovat</button>
-          <button id="saveWebBtn" class="btn btn-primary">Uložit</button>
+          <button id="logoutBtn" class="btn btn-ghost" hidden>Odhlásit</button>
+          <button id="loginBtn" class="btn btn-primary">Přihlásit přes Discord</button>
         </div>
       </div>
     </div>

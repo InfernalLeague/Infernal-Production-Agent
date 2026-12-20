@@ -2,14 +2,8 @@ import type { GameManager } from "./GameManager.js";
 import type { Side } from "../types.js";
 import { log } from "../util/logger.js";
 import { fetchSchedule, reopenGame, type WebGame, type WebMatch } from "../web/WebClient.js";
-import {
-  adoptLegacyToken,
-  loadWebSettings,
-  PRODUCTION_NUMBER,
-  setActiveProduction,
-  tokenFor,
-  type ProductionKey,
-} from "../web/settings.js";
+import { auth } from "../web/auth.js";
+import { setActiveProduction, type ProductionKey } from "../web/settings.js";
 
 /** Jak často se program stahuje znovu. Hry série vznikají na webu až po zápisu vítěze. */
 const REFRESH_MS = 15_000;
@@ -45,7 +39,7 @@ interface ProgramGame {
 /**
  * Autopilot: program produkce → hry v Agentovi bez ručního zakládání.
  *
- * Po výběru produkce si Agent tokenem té produkce stáhne dnešní program
+ * Po výběru produkce si Agent jako přihlášený producent stáhne dnešní program
  * a první nedohranou hru založí sám (čeká na start). Start i konec hry
  * pozná GameManager jako dosud, vítěze odhadne a výsledek zapíše na web.
  * Web po zápisu vítěze založí další hru série; autopilot ji při dalším
@@ -92,8 +86,8 @@ export class Autopilot {
     else this.manager.notify();
   }
 
-  /** Token se v nastavení změnil → hned načíst znovu. */
-  settingsChanged(): void {
+  /** Změnilo se přihlášení → hned načíst program znovu. */
+  authChanged(): void {
     void this.refresh();
   }
 
@@ -105,9 +99,10 @@ export class Autopilot {
   async refresh(): Promise<void> {
     const production = this.production;
     if (!production || this.loading) return;
-    if (!tokenFor(production)) {
-      this.error = `Chybí token produkce ${PRODUCTION_LABEL[production]} — vlož ho v ⚙ Web.`;
+    if (!auth.isReady()) {
+      // Bez přihlášení program nejde načíst; stav ukazuje dashboard (přihlášení v ⚙).
       this.matches = [];
+      this.error = null;
       this.manager.notify();
       return;
     }
@@ -117,17 +112,8 @@ export class Autopilot {
       const matches: WebMatch[] = [];
       for (const date of programDates()) {
         const schedule = await fetchSchedule(date, production);
-        if (schedule.production !== PRODUCTION_NUMBER[production]) {
-          throw new Error(
-            `Token patří produkci ${schedule.production === 2 ? "Kick" : "Twitch"}, ne ${PRODUCTION_LABEL[production]}. Oprav ho v ⚙ Web.`,
-          );
-        }
         matches.push(...schedule.matches);
       }
-      // Starý jediný token: web právě potvrdil, které produkci patří.
-      const legacy = loadWebSettings().legacyToken;
-      if (legacy && tokenFor(production) === legacy) adoptLegacyToken(legacy, production);
-
       if (this.production !== production) return; // mezitím se přepnulo
       this.matches = matches.sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt));
       if (this.error) log.info("Program produkce se znovu načítá.");
@@ -268,6 +254,8 @@ export class Autopilot {
       pinned: true,
       force: true,
     });
+    // Hra se na webu znovu otevřela — overlay si načte data znovu.
+    this.manager.emit("gameReopened");
     void this.refresh();
   }
 

@@ -5,7 +5,7 @@ import { ref, onMounted, onUnmounted, type Ref } from 'vue'
 // /api/overlay předává data hry, kterou právě sleduje: týmy podle stran
 // (název, tag, logo, bilance, skóre série), hráče se šampiony z Champion
 // Draftu, název splitu, týden nebo kolo play-off, další zápas večera
-// a obrázky do L-Framu. Token produkce zůstává v agentovi, v OBS není klíč.
+// a obrázky do L-Framu. Přihlášení zůstává v agentovi, v OBS není klíč.
 //
 // Herní statistiky dál chodí z LeagueBroadcastu. Odsud je jen to, co hra sama
 // neví — kdo je kdo. Bez napojené hry je `context` null a overlay se vrátí

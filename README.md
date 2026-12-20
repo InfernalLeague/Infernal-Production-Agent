@@ -75,6 +75,31 @@ Zapisovatelná data (`data/`, `games/`, `logs/`) jdou v Electron režimu do
 `%APPDATA%\infernal-production-agent` (userData), v dev režimu (`npm run mock/dev`)
 zůstávají v repu.
 
+## Přihlášení a napojení na databázi
+
+Agent už nepoužívá tokeny produkcí ani web na Vercelu. Po přihlášení Discordem
+(Supabase Auth, OAuth PKCE) mluví **přímo se Supabase** jako přihlášený uživatel
+a oprávnění hlídá databáze (RLS, `is_producer()`).
+
+- Přihlášení se otevře v systémovém prohlížeči a vrací se na
+  `http://127.0.0.1:4700/auth/callback`. Tuhle adresu musí owner přidat v Supabase
+  → Authentication → URL Configuration → Redirect URLs.
+- Session se ukládá do userData **šifrovaně** (Electron `safeStorage`); mimo
+  Electron (dev, mock) jako prostý soubor v `data/` s varováním v logu.
+- Program, výsledek hry a návrat ke hře jdou přímo do databáze (`matches`, `games`,
+  RPC `agent_submit_game_result`, `agent_reopen_game`). Chyby z databáze jsou česky
+  a ukazují se operátorovi; výsledek se při výpadku sítě odesílá znovu (outbox).
+- **Živý stav hry se na web neposílá.** Agent pošle jen výsledek po konci hry.
+- Data pro ingame overlay (týmy, loga, skóre série, hráči) se načtou při propojení
+  hry s webem, po zápisu / návratu výsledku a ručně (menu ⋯ → Načíst program znovu),
+  ne na časovač. Při výpadku sítě overlay drží poslední známá data.
+- `npm run mock` běží bez přihlášení (bez zápisu na web).
+- Adresu a klíč projektu lze přepsat env proměnnými `SUPABASE_URL`, `SUPABASE_ANON_KEY`
+  (anon/publishable klíč je veřejný). Obrázky uložené v repu webu se berou z
+  `INFERNAL_WEB_URL` (výchozí https://infernal-league.vercel.app).
+- Web migrace: `supabase/migrations/20261220120000_agent_prihlaseni_discordem.sql`
+  v repu Infernal-League (musí být nasazená před novou verzí Agenta).
+
 ## Postup v UI
 
 Dashboard je jedna obrazovka (od 0.1.22):
@@ -87,9 +112,11 @@ Ruční hra, Export .TXT, overlaye pro OBS a vypnutí autopilota jsou v menu **�
 
 ### Autopilot (výchozí)
 
-1. V **⚙** vlož tokeny produkcí (Twitch, Kick) z adminu webu.
-2. Po startu vyber produkci. Agent tokenem té produkce načte dnešní program
-   (každých 15 s znovu) a první hru bez výsledku připraví sám (karta *Čeká na start*).
+1. Vpravo nahoře se **přihlas přes Discord** (stejně jako na webu). Pustí tě jen
+   ten, kdo má v lize roli produkce (`admin` / `producer`); jinak se ukáže
+   „Nemáš roli produkce“. Tlačítko **Odhlásit** je v tom samém okně.
+2. Po startu vyber produkci (Twitch nebo Kick — smíš obě). Agent jako přihlášený
+   producent načte dnešní program (každých 15 s znovu) a první hru bez výsledku připraví sám (karta *Čeká na start*).
 3. Start hry pozná sám. Hru s daty předchozí hry, která ještě visí
    na výsledkové obrazovce, nepřevezme.
 4. Po konci hry vítěze odhadne a výsledek zapíše na web. Web založí další hru

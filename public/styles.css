@@ -555,3 +555,10 @@ main { max-width: 1320px; }
   .health { display: none; }
   .brand-text { font-size: 16px; }
 }
+
+/* Přihlášení (tlačítko v liště + modal) */
+.account-btn { width: auto; padding: 0 12px; font-size: 13px; font-weight: 600; white-space: nowrap; max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+.account-btn.account-ok { color: var(--green); }
+.account-btn.account-bad { color: var(--red); }
+.account-box { display: flex; align-items: center; gap: 14px; min-height: 48px; margin-bottom: 4px; }
+.account-avatar { width: 48px; height: 48px; border-radius: 50%; object-fit: cover; }

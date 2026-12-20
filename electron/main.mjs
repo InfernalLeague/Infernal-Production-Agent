@@ -8,7 +8,7 @@
 //
 // Viz docs/ROADMAP.md.
 
-import { app, BrowserWindow, shell, ipcMain } from "electron";
+import { app, BrowserWindow, shell, ipcMain, safeStorage } from "electron";
 import electronUpdater from "electron-updater";
 import http from "node:http";
 import fs from "node:fs";
@@ -34,6 +34,12 @@ process.env.PORT = String(PORT);
 
 /** Nabootuje backend v tomto procesu (spustí Express + collectory). */
 async function startBackend() {
+  // Most pro backend (src/web/auth.ts): přihlášení se otevírá v systémovém
+  // prohlížeči a session se ukládá šifrovaně přes safeStorage.
+  globalThis.infernalHost = {
+    openExternal: (url) => shell.openExternal(url),
+    safeStorage,
+  };
   const entry = pathToFileURL(path.join(AGENT_ROOT, "dist", "index.js")).href;
   await import(entry);
 }

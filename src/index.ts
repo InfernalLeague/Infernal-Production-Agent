@@ -9,6 +9,7 @@ import { Autopilot } from "./core/Autopilot.js";
 import { startServer } from "./server/server.js";
 import { LeagueBroadcastCollector } from "./live/LeagueBroadcastCollector.js";
 import { LiveStreamPublisher } from "./live/LiveStreamPublisher.js";
+import { auth } from "./web/auth.js";
 
 /**
  * Vstupní bod Infernal Production Agenta.
@@ -32,6 +33,12 @@ function main(): void {
   const autopilot = new Autopilot(manager);
   manager.start();
   autopilot.start();
+  // Přihlášení produkce (Discord): po každé změně překreslit dashboard a načíst program.
+  auth.on("change", () => {
+    manager.notify();
+    autopilot.authChanged();
+  });
+  void auth.init().catch((error) => log.warn(`Obnovení přihlášení selhalo: ${(error as Error).message}`));
   startServer(manager, autopilot);
 }
 

@@ -68,7 +68,8 @@ $("menuList").addEventListener("click", (e) => {
   if (act === "refresh") {
     if (production) post("/api/production", { production });
     post("/api/autopilot", { enabled: $("autoEnabled").checked });
-    toast("Načítám program…", "ok");
+    post("/api/overlay/refresh"); // data overlaye (týmy, hráči, skóre série) se načítají jen na požádání
+    toast("Načítám program a data overlaye…", "ok");
   }
 });
 $("autoEnabled").onchange = () => post("/api/autopilot", { enabled: $("autoEnabled").checked });
@@ -167,72 +168,80 @@ $("webLoadBtn").onclick = async () => {
   }
 };
 
-// --- napojení na web (modal) -----------------------------------------------------
+// --- přihlášení přes Discord (modal) -------------------------------------------
 function openSettings() {
   $("settingsModal").hidden = false;
-  $("settingsHint").className = "hint";
-  $("settingsHint").textContent = "";
-  fetch("/api/settings/web").then((r) => r.json()).then((w) => {
-    $("webUrl").value = w.webUrl || "";
-    for (const [key, id] of [["twitch", "webTokenTwitch"], ["kick", "webTokenKick"]]) {
-      const t = (w.tokens && w.tokens[key]) || {};
-      $(id).value = "";
-      $(id).placeholder = t.hasToken ? `uložený token …${t.tokenHint} (nech prázdné, pokud neměníš)` : "ilpa_…";
-    }
-  });
+  renderAuth(state && state.auth);
 }
 function closeSettings() { $("settingsModal").hidden = true; }
 $("settingsBtn").onclick = openSettings;
 $("closeSettings").onclick = closeSettings;
 $("settingsModal").addEventListener("click", (e) => { if (e.target.id === "settingsModal") closeSettings(); });
 
-async function saveSettings() {
-  const body = { webUrl: $("webUrl").value, tokens: {} };
-  if ($("webTokenTwitch").value.trim()) body.tokens.twitch = $("webTokenTwitch").value.trim();
-  if ($("webTokenKick").value.trim()) body.tokens.kick = $("webTokenKick").value.trim();
-  const { ok } = await post("/api/settings/web", body);
-  return ok;
-}
-$("saveWebBtn").onclick = async () => {
+$("loginBtn").onclick = async () => {
   const hint = $("settingsHint");
   hint.className = "hint";
-  if (await saveSettings()) {
-    hint.textContent = "Uloženo.";
-    hint.classList.add("ok");
-    toast("Napojení na web uloženo", "ok");
-  } else {
-    hint.textContent = "Uložení selhalo.";
+  hint.textContent = "Otevírám prohlížeč…";
+  const { ok, data } = await post("/api/auth/login");
+  if (!ok) {
+    hint.textContent = data.error || "Přihlášení se nespustilo.";
     hint.classList.add("err");
   }
 };
-$("testWebBtn").onclick = async () => {
-  const hint = $("settingsHint");
-  hint.className = "hint";
-  hint.textContent = "Zkouším…";
-  await saveSettings();
-  // Otestuje token každé produkce, která nějaký má.
-  const w = await fetch("/api/settings/web").then((r) => r.json()).catch(() => ({}));
-  const lines = [];
-  let failed = false;
-  for (const key of ["twitch", "kick"]) {
-    if (!(w.tokens && w.tokens[key] && w.tokens[key].hasToken)) continue;
-    const label = PRODUCTIONS[key].label;
-    const res = await fetch(`/api/web/schedule?production=${key}`);
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      failed = true;
-      lines.push(`${label}: ${data.error || "spojení selhalo"}`);
-    } else if (data.production !== (key === "kick" ? 2 : 1)) {
-      failed = true;
-      lines.push(`${label}: token patří produkci ${data.production === 2 ? "Kick" : "Twitch"}`);
-    } else {
-      const games = (data.matches || []).reduce((n, m) => n + m.games.length, 0);
-      lines.push(`${label}: funguje, dnes ${(data.matches || []).length} zápasů, ${games} her`);
-    }
-  }
-  hint.textContent = lines.length ? lines.join(" · ") : "Není uložený žádný token.";
-  hint.classList.add(failed || !lines.length ? "err" : "ok");
+$("logoutBtn").onclick = async () => {
+  await post("/api/auth/logout");
+  toast("Odhlášeno", "ok");
 };
+
+const AUTH_TEXT = {
+  signedOut: "Nejsi přihlášený.",
+  signingIn: "Dokonči přihlášení v prohlížeči…",
+  checking: "Ověřuji přihlášení…",
+  ok: "Přihlášený",
+  noRole: "Nemáš roli produkce",
+  error: "Přihlášení se nepodařilo ověřit",
+};
+
+// Tlačítko v liště + obsah modalu podle stavu přihlášení (state.auth).
+let lastAuthState = null;
+function renderAuth(a) {
+  a = a || { state: "signedOut", user: null, message: null };
+  const user = a.user;
+  $("accountLabel").textContent = a.state === "ok" && user ? user.name : a.state === "noRole" && user ? "Bez role" : "Přihlásit";
+  $("settingsBtn").classList.toggle("account-ok", a.state === "ok");
+  $("settingsBtn").classList.toggle("account-bad", a.state === "noRole" || a.state === "error");
+
+  const box = $("accountBox");
+  box.textContent = "";
+  if (user) {
+    if (user.avatarUrl) {
+      const img = document.createElement("img");
+      img.className = "account-avatar";
+      img.src = user.avatarUrl;
+      img.alt = "";
+      box.appendChild(img);
+    }
+    const who = document.createElement("div");
+    const name = document.createElement("b");
+    name.textContent = user.name;
+    const status = document.createElement("div");
+    status.className = "hint" + (a.state === "ok" ? " ok" : " err");
+    status.textContent = a.state === "ok" ? "Role produkce potvrzena" : (a.message || AUTH_TEXT[a.state]);
+    who.append(name, status);
+    box.appendChild(who);
+  } else {
+    const p = document.createElement("div");
+    p.className = "hint" + (a.state === "error" ? " err" : "");
+    p.textContent = a.message || AUTH_TEXT[a.state] || "";
+    box.appendChild(p);
+  }
+  $("logoutBtn").hidden = !(user || a.state === "error");
+  $("loginBtn").textContent = a.state === "signingIn" ? "Otevřít přihlášení znovu" : user ? "Přihlásit jiný účet" : "Přihlásit přes Discord";
+  // Po dokončení přihlášení modal sám zavřít.
+  if (lastAuthState !== "ok" && a.state === "ok" && !$("settingsModal").hidden) setTimeout(closeSettings, 600);
+  if (lastAuthState && lastAuthState !== a.state) $("settingsHint").textContent = "";
+  lastAuthState = a.state;
+}
 
 // --- produkce (Twitch / Kick) --------------------------------------------------
 const PRODUCTIONS = {
@@ -244,7 +253,7 @@ function applyProduction(p) {
   if (!PRODUCTIONS[p]) return;
   production = p;
   localStorage.setItem("il_production", p);
-  // Agent podle produkce vybere token, načte program a zakládá hry.
+  // Agent načte program té produkce a zakládá hry.
   post("/api/production", { production: p });
   document.body.dataset.prod = p;
   $("prodSwitch").textContent = PRODUCTIONS[p].label;
@@ -361,6 +370,7 @@ function render(s) {
   state = s;
   $("mockBadge").hidden = !s.mock;
   if (s.autopilot) $("autoEnabled").checked = s.autopilot.enabled;
+  renderAuth(s.auth);
   renderHealth(s);
   renderProgram(s);
   renderGame(s);
@@ -396,17 +406,20 @@ function renderHealth(s) {
     if (active) issues.push({ level: "bad", text: "LeagueBroadcast neběží — spusť ho, jinak chybí gold, draci a baroni." });
   }
 
-  const web = s.web || {};
-  if (!a.production) set("hpWeb", "idle", "Není vybraná produkce");
-  else if (!web.hasToken) {
-    set("hpWeb", "bad", "Chybí token produkce");
-    issues.push({ level: "bad", text: `Chybí token produkce ${PRODUCTIONS[a.production].label} — vlož ho v ⚙.` });
-  } else if (a.error) {
+  const au = s.auth || { state: "signedOut" };
+  if (au.state === "noRole") {
+    set("hpWeb", "bad", "Nemáš roli produkce");
+    issues.push({ level: "bad", text: "Nemáš roli produkce — požádej admina o přidělení a pak se přihlas znovu (tlačítko vpravo nahoře)." });
+  } else if (au.state === "error") {
+    set("hpWeb", "bad", au.message || "Přihlášení se nepodařilo ověřit");
+    issues.push({ level: "bad", text: au.message || "Přihlášení se nepodařilo ověřit." });
+  } else if (au.state !== "ok") {
+    set("hpWeb", s.mock ? "idle" : "warn", s.mock ? "Mock režim — bez přihlášení" : "Nejsi přihlášený");
+    if (!s.mock) issues.push({ level: "warn", text: "Přihlas se přes Discord (tlačítko vpravo nahoře) — bez toho se nenačte program ani nezapíše výsledek." });
+  } else if (!a.production) set("hpWeb", "idle", "Není vybraná produkce");
+  else if (a.error) {
     set("hpWeb", "bad", a.error);
     issues.push({ level: "bad", text: a.error });
-  } else if (sess && sess.meta.status === "LIVE" && s.liveWeb && s.liveWeb.state === "error") {
-    set("hpWeb", "warn", `Živý stav se nezapisuje: ${s.liveWeb.message || "chyba"}`);
-    issues.push({ level: "warn", text: `Živý stav se na web nezapisuje: ${s.liveWeb.message || "chyba"} — zkouším dál.` });
   } else set("hpWeb", "ok", "Web v pořádku");
 
   const issue = issues.find((i) => i.level === "bad") || issues[0];
@@ -566,9 +579,7 @@ function liveNote(s, m) {
   const fresh = broadcast.connected && broadcast.lastSnapshotAt && Date.now() - broadcast.lastSnapshotAt < 3000;
   const source = s.mock ? "mock data" : fresh ? "data z LeagueBroadcastu" : "záloha z Riot Live API (bez goldu)";
   if (!m.web) return `Sbírám ${source}. Hra není propojená s webem.`;
-  const w = s.liveWeb || {};
-  const web = w.state === "ok" ? "živě na webu" : w.state === "error" ? "živý stav se na web nezapisuje" : "živý stav se chystá na web";
-  return `Sbírám ${source} · ${web}.`;
+  return `Sbírám ${source} · výsledek se zapíše na web po konci hry.`;
 }
 
 function renderWinner(sess, blueTeam, redTeam) {

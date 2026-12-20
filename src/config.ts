@@ -72,6 +72,19 @@ export const config = {
     token: process.env.INFERNAL_INGEST_TOKEN?.trim() || null,
   },
 
+  /**
+   * Supabase projektu Infernal League. Anon (publishable) klíč je veřejný —
+   * přístup k datům řídí RLS a role přihlášeného uživatele. Přepsat jde přes
+   * env (SUPABASE_URL, SUPABASE_ANON_KEY), třeba pro testovací projekt.
+   */
+  supabase: {
+    url: process.env.SUPABASE_URL?.trim() || "https://ldhxoxqewajqgqashyuv.supabase.co",
+    anonKey: process.env.SUPABASE_ANON_KEY?.trim() || "sb_publishable_A97jJEl2pW7Oxd8MPQxRJA_XRQcLHv2",
+  },
+
+  /** Veřejná adresa webu — jen pro obrázky uložené v repu webu (bucket `local`). */
+  webUrl: (process.env.INFERNAL_WEB_URL?.trim() || "https://infernal-league.vercel.app").replace(/\/+$/, ""),
+
   /** Jak často ukládat recovery snapshot (workflow §13: 5–10 s). */
   recoveryIntervalMs: 5000,
 

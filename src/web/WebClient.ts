@@ -1,19 +1,28 @@
+import type { PostgrestError } from "@supabase/supabase-js";
 import type { ConfirmedGame } from "../types.js";
-import { loadWebSettings, tokenFor, type ProductionKey } from "./settings.js";
+import { auth } from "./auth.js";
+import { buildAgentResult, type AgentConfirmedGame } from "./agentResult.js";
+import { WebApiError } from "./errors.js";
+import { loadOverlayContext } from "./overlayContext.js";
+import { PRODUCTION_NUMBER, type ProductionKey } from "./settings.js";
+import { pragueInputToIso, todayInPrague } from "./time.js";
 
 /**
- * Klient API webu Infernal League pro Production Agenta.
+ * Klient databáze Infernal League pro Production Agenta.
  *
- *   GET  /api/agent/schedule?date=RRRR-MM-DD   — zápasy produkce v daný den
- *   POST /api/agent/games/{id}/result          — výsledek hry (confirmed.json)
- *   POST /api/agent/games/{id}/live            — živý stav běžící hry
- *   POST /api/agent/games/{id}/reopen          — návrat k předčasně zapsané hře
+ * Agent mluví přímo se Supabase jako přihlášený producent (viz auth.ts),
+ * žádný web ani token produkce mezi tím není:
+ *   - program produkce  → dotaz na `matches` + `games`
+ *   - data pro overlay  → overlayContext.ts
+ *   - výsledek hry      → RPC `agent_submit_game_result`
+ *   - návrat ke hře     → RPC `agent_reopen_game`
  *
- * Web výsledek zapíše a hru rovnou potvrdí. Chyby rozlišujeme na
- * „zkus znovu“ (síť, 5xx) a „odmítnuto“ (4xx s českou hláškou z webu —
- * cizí produkce, výsledek převzal admin, chybí vítěz…), kde opakování
- * nepomůže.
+ * Chyby rozlišujeme na „zkus znovu“ (síť, 5xx, odhlášení) a „odmítnuto“
+ * (česká hláška z databáze — cizí produkce, výsledek převzal admin, chybí
+ * vítěz…), kde opakování nepomůže.
  */
+
+export { WebApiError } from "./errors.js";
 
 export interface WebTeam {
   id: string;
@@ -57,110 +66,150 @@ export interface SubmitResultResponse {
   winnerTeamId: string;
 }
 
-export class WebApiError extends Error {
-  constructor(
-    message: string,
-    /** false = web výsledek odmítl a opakování nepomůže. */
-    readonly retryable: boolean,
-  ) {
-    super(message);
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Chyba z PostgREST → WebApiError (česká hláška z databáze se ukáže tak, jak je). */
+function toApiError(error: PostgrestError, status: number, fallback: string): WebApiError {
+  const network = status === 0 || status >= 500 || status === 429;
+  if (network) return new WebApiError(`Web neodpovídá (${error.message || fallback}).`, true);
+  if (status === 401 || error.code === "PGRST301") {
+    return new WebApiError("Přihlášení vypršelo — přihlas se znovu přes Discord.", true);
   }
+  if (error.code === "42501" || status === 403) {
+    return new WebApiError("Na tuhle akci nemáš oprávnění (role produkce).", false);
+  }
+  return new WebApiError(error.message || fallback, false);
 }
 
-const TIMEOUT_MS = 15_000;
+/** Program produkce v daný den (Europe/Prague) i s hrami série, včetně nezveřejněných zápasů. */
+export async function fetchSchedule(date: string | undefined, production: ProductionKey): Promise<WebSchedule> {
+  const day = date ?? todayInPrague();
+  if (!DATE.test(day)) throw new WebApiError("Datum musí být ve tvaru RRRR-MM-DD.", false);
+  const supabase = await auth.requireClient();
 
-async function request<T>(
-  method: "GET" | "POST",
-  pathname: string,
-  body?: unknown,
-  production?: ProductionKey | null,
-): Promise<T> {
-  const settings = loadWebSettings();
-  const token = tokenFor(production ?? undefined);
-  if (!token) throw new WebApiError("Chybí token produkce — nastav ho v ⚙ Web.", false);
+  const from = pragueInputToIso(`${day}T00:00`);
+  const to = new Date(new Date(from).getTime() + 24 * 60 * 60 * 1000).toISOString();
 
-  let response: Response;
-  try {
-    response = await fetch(`${settings.webUrl}${pathname}`, {
-      method,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-      },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-  } catch (error) {
-    throw new WebApiError(`Web neodpovídá (${error instanceof Error ? error.message : String(error)}).`, true);
+  const { data, error, status } = await supabase
+    .from("matches")
+    .select(
+      `id, scheduled_at, format, status, is_published,
+       team_a:teams!matches_team_a_id_fkey ( id, name, tag ),
+       team_b:teams!matches_team_b_id_fkey ( id, name, tag )`,
+    )
+    .eq("production", PRODUCTION_NUMBER[production])
+    .gte("scheduled_at", from)
+    .lt("scheduled_at", to)
+    .order("scheduled_at");
+  if (error) throw toApiError(error, status, "Program se nepodařilo načíst.");
+
+  const matches = (data ?? []) as unknown as Array<{
+    id: string;
+    scheduled_at: string;
+    format: string;
+    status: string;
+    is_published: boolean;
+    team_a: WebTeam | null;
+    team_b: WebTeam | null;
+  }>;
+  const matchIds = matches.map((match) => match.id);
+
+  let games: Array<{
+    id: string;
+    match_id: string;
+    game_number: number;
+    status: WebGame["status"];
+    blue_team_id: string | null;
+    red_team_id: string | null;
+    winner_team_id: string | null;
+    duration_seconds: number | null;
+    result_source: WebGame["resultSource"];
+  }> = [];
+  if (matchIds.length) {
+    const result = await supabase
+      .from("games")
+      .select("id, match_id, game_number, status, blue_team_id, red_team_id, winner_team_id, duration_seconds, result_source")
+      .in("match_id", matchIds)
+      .order("game_number");
+    if (result.error) throw toApiError(result.error, result.status, "Hry se nepodařilo načíst.");
+    games = (result.data ?? []) as typeof games;
   }
 
-  const data = (await response.json().catch(() => ({}))) as { error?: string } & T;
-  if (!response.ok) {
-    const message = data.error || `Web vrátil chybu ${response.status}.`;
-    throw new WebApiError(message, response.status >= 500 || response.status === 429);
-  }
-  return data;
-}
-
-/** Program produkce v daný den. Bez produkce se použije token aktivní produkce. */
-export function fetchSchedule(date?: string, production?: ProductionKey | null): Promise<WebSchedule> {
-  const query = date ? `?date=${encodeURIComponent(date)}` : "";
-  return request<WebSchedule>("GET", `/api/agent/schedule${query}`, undefined, production);
+  return {
+    production: PRODUCTION_NUMBER[production],
+    date: day,
+    matches: matches.map((match) => ({
+      id: match.id,
+      scheduledAt: match.scheduled_at,
+      format: match.format,
+      status: match.status,
+      published: match.is_published,
+      teamA: match.team_a,
+      teamB: match.team_b,
+      games: games
+        .filter((game) => game.match_id === match.id)
+        .map((game) => ({
+          id: game.id,
+          number: game.game_number,
+          status: game.status,
+          blueTeamId: game.blue_team_id,
+          redTeamId: game.red_team_id,
+          winnerTeamId: game.winner_team_id,
+          durationSeconds: game.duration_seconds,
+          resultSource: game.result_source,
+        })),
+    })),
+  };
 }
 
 /**
  * Data pro ingame overlay: týmy podle stran, hráči se šampiony z Champion
- * Draftu, fáze splitu, další zápas a obrázky do L-Framu. Tvar určuje web
- * (`OverlayContext` v lib/agent/overlay.ts), agent ho jen předává dál.
+ * Draftu, fáze splitu, další zápas a obrázky do L-Framu (`OverlayContext`).
  */
-export function fetchOverlay(gameId: string, production?: ProductionKey | null): Promise<unknown> {
-  return request<unknown>("GET", `/api/agent/games/${encodeURIComponent(gameId)}/overlay`, undefined, production);
+export async function fetchOverlay(gameId: string, production: ProductionKey): Promise<unknown> {
+  const supabase = await auth.requireClient();
+  try {
+    return await loadOverlayContext(supabase, gameId, production);
+  } catch (error) {
+    if (error instanceof WebApiError) throw error;
+    throw new WebApiError(`Data overlaye se nepodařilo načíst: ${error instanceof Error ? error.message : String(error)}`, true);
+  }
 }
 
 /**
- * Živý stav běžící hry: stejný tvar jako výsledek (bez vítěze) a herní čas.
- * Posílá se každých pár sekund; nepovedený pokus se neopakuje, další stav
- * přijde za chvíli sám.
+ * Návrat ke hře, kterou agent předčasně ukončil a zapsal: databáze zruší
+ * potvrzení, vítěze i délku. Hra bez výsledku zůstane, jak je (`reopened: false`).
  */
-export async function submitLive(
-  gameId: string,
-  confirmed: ConfirmedGame,
-  gameTime: number,
-  production?: ProductionKey | null,
-): Promise<void> {
-  await request<{ ok: true }>(
-    "POST",
-    `/api/agent/games/${encodeURIComponent(gameId)}/live`,
-    { confirmed, gameTime },
-    production,
-  );
+export async function reopenGame(gameId: string, production: ProductionKey): Promise<{ reopened: boolean }> {
+  const supabase = await auth.requireClient();
+  const { data, error, status } = await supabase.rpc("agent_reopen_game", {
+    p_production: PRODUCTION_NUMBER[production],
+    p_game_id: gameId,
+  });
+  if (error) throw toApiError(error, status, "Hru se nepodařilo znovu otevřít.");
+  return data as { reopened: boolean };
 }
 
-/**
- * Návrat ke hře, kterou agent předčasně ukončil a zapsal: web zruší
- * potvrzení, vítěze i délku, aby šel zase zapisovat živý stav. Hra bez
- * výsledku zůstane, jak je (`reopened: false`).
- */
-export async function reopenGame(gameId: string, production?: ProductionKey | null): Promise<{ reopened: boolean }> {
-  const data = await request<{ ok: true; result: { reopened: boolean } }>(
-    "POST",
-    `/api/agent/games/${encodeURIComponent(gameId)}/reopen`,
-    {},
-    production,
-  );
-  return data.result;
-}
-
+/** Výsledek hry (confirmed.json): zapíše se a hra se rovnou potvrdí. */
 export async function submitResult(
   gameId: string,
   confirmed: ConfirmedGame,
-  production?: ProductionKey | null,
+  production: ProductionKey,
 ): Promise<SubmitResultResponse> {
-  const data = await request<{ ok: true; result: SubmitResultResponse }>(
-    "POST",
-    `/api/agent/games/${encodeURIComponent(gameId)}/result`,
-    { confirmed },
-    production,
-  );
-  return data.result;
+  const supabase = await auth.requireClient();
+
+  let result: Awaited<ReturnType<typeof buildAgentResult>>;
+  try {
+    result = await buildAgentResult(confirmed as unknown as AgentConfirmedGame);
+  } catch (error) {
+    throw new WebApiError(error instanceof Error ? error.message : "Neplatný výsledek hry.", false);
+  }
+
+  const { data, error, status } = await supabase.rpc("agent_submit_game_result", {
+    p_production: PRODUCTION_NUMBER[production],
+    p_game_id: gameId,
+    p_result: JSON.parse(JSON.stringify(result)),
+  });
+  if (error) throw toApiError(error, status, "Výsledek se nepodařilo zapsat.");
+  return data as SubmitResultResponse;
 }

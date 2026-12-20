@@ -51,8 +51,8 @@ export interface WebGameLink {
   /** Čitelný popis pro dashboard, např. „Ixtal vs Freljord · Game 2“. */
   label: string;
   /**
-   * Produkce, jejímž tokenem se výsledek posílá. Drží se u hry, aby přepnutí
-   * produkce v dashboardu uprostřed hry neposlalo výsledek cizím tokenem.
+   * Produkce, pod kterou se výsledek zapisuje. Drží se u hry, aby přepnutí
+   * produkce v dashboardu uprostřed hry nezapsalo výsledek pod cizí produkci.
    */
   production?: "twitch" | "kick";
 }

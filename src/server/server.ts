@@ -9,7 +9,8 @@ import type { GameManager } from "../core/GameManager.js";
 import type { Autopilot } from "../core/Autopilot.js";
 import type { CreateGameInput, WebGameLink } from "../types.js";
 import { fetchOverlay, fetchSchedule } from "../web/WebClient.js";
-import { getActiveProduction, productionKeyOf, publicWebSettings, saveWebSettings } from "../web/settings.js";
+import { getActiveProduction, productionKeyOf } from "../web/settings.js";
+import { auth, CALLBACK_PATH } from "../web/auth.js";
 
 /**
  * Lokální web server Fáze 1A:
@@ -30,11 +31,20 @@ export function startServer(manager: GameManager, autopilot: Autopilot): void {
   app.get("/api/state", (_req, res) => res.json(manager.getState()));
 
   // Data zápasu pro ingame overlay (týmy, hráči, fáze, obrázky L-Framu).
-  // Overlay je na stejném serveru, takže se ptá sem a ne přímo webu —
-  // token produkce zůstává v agentovi a OBS nemá žádný klíč.
+  // Overlay je na stejném serveru, takže se ptá sem a ne přímo databáze —
+  // přihlášení zůstává v agentovi a OBS nemá žádný klíč. Odpověď je z paměti;
+  // data se načtou při propojení hry s webem, po zápisu / návratu výsledku
+  // a ručně (POST /api/overlay/refresh), ne na časovač.
   app.get("/api/overlay", async (_req, res) => {
     res.json(await overlayContext(manager));
   });
+  app.post("/api/overlay/refresh", async (_req, res) => {
+    res.json(await overlayContext(manager, true));
+  });
+  manager.on("update", () => void overlayContext(manager, false, true));
+  manager.on("resultSynced", () => void overlayContext(manager, true));
+  manager.on("gameReopened", () => void overlayContext(manager, true));
+  auth.on("change", () => void overlayContext(manager, false, true));
 
   // Zkušební pruhy do overlaye (tlačítka v pohledu Overlaye): dashboard sem
   // pošle milník, overlay — náhled i OBS — si ho do sekundy vyzvedne.
@@ -98,13 +108,34 @@ export function startServer(manager: GameManager, autopilot: Autopilot): void {
     }
   });
 
-  // Napojení na web: adresa a tokeny produkcí (token se nikdy nevrací celý).
-  app.get("/api/settings/web", (_req, res) => res.json(publicWebSettings()));
-  app.post("/api/settings/web", (req, res) => {
-    const body = req.body as { webUrl?: string; tokens?: { twitch?: string | null; kick?: string | null } };
-    const saved = saveWebSettings({ webUrl: body.webUrl, tokens: body.tokens });
-    autopilot.settingsChanged();
-    res.json(saved);
+  // Přihlášení produkce přes Discord (Supabase Auth, OAuth PKCE).
+  app.get("/api/auth", (_req, res) => res.json(auth.getStatus()));
+  app.post("/api/auth/login", async (_req, res) => {
+    try {
+      await auth.startLogin();
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+  app.post("/api/auth/logout", async (_req, res) => {
+    await auth.logout();
+    res.json({ ok: true });
+  });
+  // Návrat z Discordu (loopback redirect): výměna kódu za session.
+  app.get(CALLBACK_PATH, async (req, res) => {
+    const code = typeof req.query.code === "string" ? req.query.code : "";
+    const problem = typeof req.query.error_description === "string" ? req.query.error_description : null;
+    if (!code) {
+      auth.failLogin(problem ? `Přihlášení se nepovedlo: ${problem}` : "Přihlášení bylo zrušeno.");
+      return res.status(400).type("html").send(callbackPage("Přihlášení se nepovedlo", problem ?? "Zkus to v Agentovi znovu.", false));
+    }
+    try {
+      await auth.completeLogin(code);
+      res.type("html").send(callbackPage("Přihlášeno", "Přihlášeno, můžeš okno zavřít.", true));
+    } catch (err) {
+      res.status(400).type("html").send(callbackPage("Přihlášení se nepovedlo", (err as Error).message, false));
+    }
   });
 
   // Produkce vybraná v dashboardu: podle ní autopilot načítá program.
@@ -118,11 +149,13 @@ export function startServer(manager: GameManager, autopilot: Autopilot): void {
     res.json({ ok: true });
   });
 
-  // Program produkce z webu (New Game, test tokenu v Nastavení).
+  // Program produkce z webu (New Game — ruční výběr hry z programu).
   app.get("/api/web/schedule", async (req, res) => {
     try {
       const date = typeof req.query.date === "string" ? req.query.date : undefined;
-      res.json(await fetchSchedule(date, productionKeyOf(req.query.production)));
+      const production = productionKeyOf(req.query.production) ?? getActiveProduction();
+      if (!production) return res.status(400).json({ error: "Vyber produkci." });
+      res.json(await fetchSchedule(date, production));
     } catch (err) {
       res.status(502).json({ error: (err as Error).message });
     }
@@ -261,34 +294,74 @@ const testBanners: TestBanner[] = [];
 let testSeq = 0;
 
 /**
- * Data pro overlay aktuální hry, s krátkou pamětí.
+ * Data pro overlay aktuální hry, držená v paměti.
  *
- * Overlay se ptá každých pár sekund; web stačí oslovit jednou za
- * `OVERLAY_TTL_MS`. Když web zrovna neodpovídá, vrátí se poslední známá
- * data té hry — overlay uprostřed hry nemá přijít o názvy týmů kvůli
- * výpadku sítě. Bez hry napojené na web je odpověď `{ context: null }`
- * a overlay jede jen z LeagueBroadcastu jako dřív.
+ * Overlay se místního serveru ptá často, ale databáze se oslovuje jen při
+ * události: hra se propojí s webem (nový `gameId`), přihlášení se obnoví,
+ * výsledek se zapíše nebo hra znovu otevře, nebo ručně. Když načtení selže,
+ * vrátí se poslední známá data té hry — overlay uprostřed hry nemá přijít
+ * o názvy týmů kvůli výpadku sítě. Bez hry napojené na web je odpověď
+ * `{ context: null }` a overlay jede jen z LeagueBroadcastu jako dřív.
+ *
+ * Nenačtená data (výpadek) se zkusí znovu nejdřív za `RETRY_MS`, a to jen
+ * když si o ně overlay zrovna řekne — žádný časovač.
  */
-const OVERLAY_TTL_MS = 5_000;
-let overlayCache: { gameId: string; at: number; context: unknown } | null = null;
+const RETRY_MS = 10_000;
+let overlayCache: { gameId: string; context: unknown } | null = null;
+let overlayLastAttempt: { gameId: string; at: number; failed: boolean } | null = null;
+let overlayLoading: Promise<void> | null = null;
 
-async function overlayContext(manager: GameManager): Promise<{ context: unknown; stale?: boolean }> {
+/**
+ * @param force načíst znovu i když je hra v paměti
+ * @param quiet nic nevracet (jen případně načíst na pozadí) — volá se při změně stavu
+ */
+async function overlayContext(
+  manager: GameManager,
+  force = false,
+  quiet = false,
+): Promise<{ context: unknown; stale?: boolean }> {
   const web = manager.currentSession()?.meta.web;
   if (!web) return { context: null };
+  const production = web.production ?? getActiveProduction();
+  if (!production) return { context: overlayCache?.gameId === web.gameId ? overlayCache.context : null };
 
-  if (overlayCache?.gameId === web.gameId && Date.now() - overlayCache.at < OVERLAY_TTL_MS) {
-    return { context: overlayCache.context };
-  }
+  const cached = overlayCache?.gameId === web.gameId;
+  const last = overlayLastAttempt?.gameId === web.gameId ? overlayLastAttempt : null;
+  const retryDue = !last || (last.failed && Date.now() - last.at >= RETRY_MS);
+  // Nová hra nebo ruční / událostní obnovení; po neúspěchu jen v odstupu.
+  const need = force || (!cached && retryDue) || (cached && !last);
 
-  try {
-    const context = await fetchOverlay(web.gameId, web.production ?? null);
-    overlayCache = { gameId: web.gameId, at: Date.now(), context };
-    return { context };
-  } catch (error) {
-    log.warn(`Data pro overlay se nepodařilo načíst: ${error instanceof Error ? error.message : String(error)}`);
-    if (overlayCache?.gameId === web.gameId) return { context: overlayCache.context, stale: true };
-    return { context: null };
+  if (need && auth.isReady() && !overlayLoading) {
+    overlayLoading = (async () => {
+      try {
+        const context = await fetchOverlay(web.gameId, production);
+        overlayCache = { gameId: web.gameId, context };
+        overlayLastAttempt = { gameId: web.gameId, at: Date.now(), failed: false };
+      } catch (error) {
+        overlayLastAttempt = { gameId: web.gameId, at: Date.now(), failed: true };
+        log.warn(`Data pro overlay se nepodařilo načíst: ${error instanceof Error ? error.message : String(error)}`);
+      } finally {
+        overlayLoading = null;
+      }
+    })();
   }
+  if (quiet) return { context: null };
+  if (overlayLoading && !cached) await overlayLoading;
+  else if (overlayLoading && force) await overlayLoading;
+
+  const fresh = overlayCache?.gameId === web.gameId ? overlayCache : null;
+  const failedNow = overlayLastAttempt?.gameId === web.gameId && overlayLastAttempt.failed;
+  if (fresh) return failedNow ? { context: fresh.context, stale: true } : { context: fresh.context };
+  return { context: null };
+}
+
+/** Malá stránka po návratu z Discordu (otevře se v prohlížeči). */
+function callbackPage(title: string, text: string, ok: boolean): string {
+  const esc = (value: string) => value.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] as string);
+  return `<!doctype html><html lang="cs"><meta charset="utf-8"><title>${esc(title)}</title>
+<body style="margin:0;display:grid;place-items:center;min-height:100vh;background:#0f0f14;color:#eee;font-family:system-ui,sans-serif">
+<div style="text-align:center;padding:2rem"><h1 style="color:${ok ? "#4ade80" : "#f87171"};margin:0 0 .5rem">${esc(title)}</h1>
+<p style="margin:0;opacity:.8">${esc(text)}</p></div></body></html>`;
 }
 
 /**
