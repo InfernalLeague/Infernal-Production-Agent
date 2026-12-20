@@ -1,6 +1,9 @@
 import fs from "node:fs";
+import type { IncomingMessage } from "node:http";
+import type { Duplex } from "node:stream";
 import path from "node:path";
 import express from "express";
+import { WebSocket, WebSocketServer } from "ws";
 import { config } from "../config.js";
 import { log } from "../util/logger.js";
 import { ImageCache } from "./imageCache.js";
@@ -14,7 +17,7 @@ import { isPlatform, PLATFORM_PRODUCTION, type Platform } from "./signals.js";
  *
  *  - `/scenes`                        přehled adres pro OBS
  *  - `/scenes/<platforma>/<scéna>`    stránka scény (browser source)
- *  - `/scenes/events/…`               SSE s daty scény (posílá SceneHub)
+ *  - `/scenes/ws/…`                   WebSocket s daty scény (posílá SceneHub)
  *  - `/scenes/api/…`                  aktuální data scény (ladění)
  *  - `/scenes/assets/…`               zbalený renderer webu (app.js, app.css, fonty)
  *  - `/scenes/img?u=…`, `/img/…`      obrázky z diskové keše
@@ -84,20 +87,6 @@ export function mountScenes(app: express.Express): void {
     return { platform, slug, production: PLATFORM_PRODUCTION[platform as Platform], demo: req.query.demo === "1" };
   };
 
-  // Data přes SSE: hned aktuální stav, pak každá změna.
-  app.get("/scenes/events/:platform/:slug", async (req, res) => {
-    const t = target(req);
-    const scene = t ? await sceneHub.sceneOf(t.slug) : null;
-    if (!t || !scene) return res.status(404).end();
-    res.writeHead(200, {
-      "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-cache, no-transform",
-      Connection: "keep-alive",
-    });
-    res.write("retry: 2000\n\n");
-    await sceneHub.attach(t.production, scene, t.demo, res);
-  });
-
   app.get("/scenes/api/:platform/:slug", async (req, res) => {
     const t = target(req);
     const scene = t ? await sceneHub.sceneOf(t.slug) : null;
@@ -148,4 +137,54 @@ ${(["twitch", "kick"] as Platform[])
   )
   .join("")}
 <style>td{padding:4px 16px 4px 0}code{user-select:all}a{color:#f59e0b}</style></body></html>`;
+}
+
+/* ---------------- data scén přes WebSocket ---------------- */
+
+const sceneSockets = new WebSocketServer({ noServer: true });
+const SOCKET_PATH = /^\/scenes\/ws\/([a-z]+)\/([a-z][a-z-]{1,40})$/;
+
+/** Stránky scén jsou jen z Agenta (OBS, studio) — ne z cizího webu v prohlížeči. */
+function localOrigin(origin: string | undefined): boolean {
+  if (!origin || origin === "null") return true; // OBS / CEF bez Origin
+  try {
+    const { hostname, port } = new URL(origin);
+    return (hostname === "127.0.0.1" || hostname === "localhost") && port === String(config.port);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Upgrade na `/scenes/ws/<twitch|kick>/<scéna>[?demo=1]`: hned aktuální data
+ * scény, pak každá změna. Vrací `false`, když adresa scénám nepatří.
+ */
+export function handleSceneUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): boolean {
+  const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  const match = SOCKET_PATH.exec(url.pathname);
+  if (!match) return false;
+  const [, platform, slug] = match;
+
+  const reject = (status: string) => {
+    socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
+  };
+  if (!localOrigin(req.headers.origin)) return (reject("403 Forbidden"), true);
+  if (!isPlatform(platform)) return (reject("404 Not Found"), true);
+
+  void sceneHub.sceneOf(slug).then((scene) => {
+    if (!scene) return reject("404 Not Found");
+    sceneSockets.handleUpgrade(req, socket, head, (ws) => {
+      const detach = sceneHub.attach(PLATFORM_PRODUCTION[platform as Platform], scene, url.searchParams.get("demo") === "1", {
+        send: (json) => {
+          if (ws.readyState === WebSocket.OPEN) ws.send(json);
+        },
+        ping: () => {
+          if (ws.readyState === WebSocket.OPEN) ws.ping();
+        },
+      });
+      ws.on("close", detach);
+      ws.on("error", detach);
+    });
+  });
+  return true;
 }

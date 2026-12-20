@@ -11,7 +11,7 @@ import type { CreateGameInput, WebGameLink } from "../types.js";
 import { fetchOverlay, fetchSchedule } from "../web/WebClient.js";
 import { getActiveProduction, productionKeyOf } from "../web/settings.js";
 import { auth, CALLBACK_PATH } from "../web/auth.js";
-import { mountScenes } from "../scenes/routes.js";
+import { handleSceneUpgrade, mountScenes } from "../scenes/routes.js";
 import { mountStudio } from "../scenes/studioRoutes.js";
 
 /**
@@ -199,7 +199,13 @@ export function startServer(manager: GameManager, autopilot: Autopilot): void {
   });
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: "/ws" });
+  // WebSockety: `/ws` dashboard, `/scenes/ws/…` data OBS scén (scenes/routes.ts).
+  const wss = new WebSocketServer({ noServer: true });
+  server.on("upgrade", (req, socket, head) => {
+    const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    if (pathname === "/ws") wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
+    else if (!handleSceneUpgrade(req, socket, head)) socket.destroy();
+  });
 
   wss.on("connection", (ws: WebSocket) => {
     ws.send(JSON.stringify({ type: "state", data: manager.getState() }));

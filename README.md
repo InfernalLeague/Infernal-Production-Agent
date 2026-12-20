@@ -114,8 +114,9 @@ ale před vysíláním je projdi v náhledu.
 
 ### Jak to běží
 
-- `GET /scenes/<twitch|kick>/<scéna>` — stránka scény; data přichází přes SSE
-  (`/scenes/events/…`). Po změně dat se scéna jen překreslí (slideshow ani
+- `GET /scenes/<twitch|kick>/<scéna>` — stránka scény; data přichází přes WebSocket
+  (`/scenes/ws/…`; ne SSE — to by se s víc scénami zaseklo na limitu šesti
+  spojení prohlížeče na adresu). Po změně dat se scéna jen překreslí (slideshow ani
   stránkování tabulky nezačínají znovu), **Force refresh** ze studia stránku
   v OBS načte znovu. Když Agent spadne, OBS drží poslední obraz a po startu
   Agenta se připojí sám.

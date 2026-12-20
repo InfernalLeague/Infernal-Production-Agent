@@ -2,7 +2,7 @@
  * Lokální OBS scéna — vstup klientského bundlu (`overlays/scenes/app.js`).
  *
  * Kreslí ji tentýž `SceneRenderer` jako `/twitch/<scéna>` na webu, se stejným
- * CSS. Místo `router.refresh()` (OverlayLive) posílá nová data Agent přes SSE:
+ * CSS. Místo `router.refresh()` (OverlayLive) posílá nová data Agent přes WebSocket:
  * React strom se jen překreslí, takže slideshow, stránkování tabulky ani
  * webky se při změně dat nepřemontují — stejně jako na webu.
  */
@@ -41,34 +41,61 @@ type Message =
 
 const boot = (window as unknown as { __SCENE__: Boot }).__SCENE__;
 
-function eventsUrl(): string {
-  const query = new URLSearchParams();
-  if (boot.demo) query.set("demo", "1");
-  const qs = query.toString();
-  return `/scenes/events/${boot.platform}/${boot.slug}${qs ? `?${qs}` : ""}`;
+/**
+ * WebSocket, ne EventSource: SSE se počítá do limitu šesti spojení prohlížeče
+ * na adresu, takže víc scén (OBS, náhledy ve studiu) by zablokovalo ostatní
+ * požadavky na Agenta. WebSockety ten limit nemají.
+ */
+function socketUrl(): string {
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${protocol}//${window.location.host}/scenes/ws/${boot.platform}/${boot.slug}${boot.demo ? "?demo=1" : ""}`;
 }
+
+/** Po výpadku Agenta se připojuje znovu (2 s, pak déle, nejvýš 15 s). */
+const RETRY_MS = [2000, 4000, 8000, 15000];
 
 function Scene() {
   const [data, setData] = useState<SceneData | PanelData | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
 
   useEffect(() => {
-    // EventSource se po výpadku Agenta připojí sám; Agent po připojení
-    // pošle hned aktuální data, takže se scéna srovná bez reloadu.
-    const source = new EventSource(eventsUrl());
-    source.onmessage = (event) => {
-      const message = JSON.parse(event.data) as Message;
-      if (message.type === "reload") {
-        window.location.reload();
-      } else if (message.type === "data") {
-        setData(message.data);
-        setProblem(null);
-      } else if (message.type === "error") {
-        // Poslední známý obraz zůstává; chyba je vidět jen v náhledu.
-        setProblem(message.message);
-      }
+    // Agent po připojení pošle hned aktuální data, takže se scéna po
+    // výpadku srovná bez reloadu; poslední obraz mezitím zůstává.
+    let socket: WebSocket | null = null;
+    let retry: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
+    let closed = false;
+
+    const connect = () => {
+      socket = new WebSocket(socketUrl());
+      socket.onopen = () => {
+        attempt = 0;
+      };
+      socket.onmessage = (event) => {
+        const message = JSON.parse(String(event.data)) as Message;
+        if (message.type === "reload") {
+          window.location.reload();
+        } else if (message.type === "data") {
+          setData(message.data);
+          setProblem(null);
+        } else if (message.type === "error") {
+          // Poslední známý obraz zůstává; chyba je vidět jen v náhledu.
+          setProblem(message.message);
+        }
+      };
+      socket.onclose = () => {
+        if (closed) return;
+        retry = setTimeout(connect, RETRY_MS[Math.min(attempt, RETRY_MS.length - 1)]);
+        attempt += 1;
+      };
     };
-    return () => source.close();
+    connect();
+
+    return () => {
+      closed = true;
+      if (retry) clearTimeout(retry);
+      socket?.close();
+    };
   }, []);
 
   if (!data) {

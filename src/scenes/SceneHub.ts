@@ -1,5 +1,4 @@
 import { createClient, type RealtimeChannel, type SupabaseClient } from "@supabase/supabase-js";
-import type { Response } from "express";
 import { config } from "../config.js";
 import { log } from "../util/logger.js";
 import { auth } from "../web/auth.js";
@@ -13,7 +12,7 @@ import { signalTouchesScene } from "./signals.js";
  * Na webu si každý browser source v OBS skládá scénu sám: po každém signálu
  * z databáze (a pojistně jednou za minutu) server webu znovu načte všechna
  * data scény ze Supabase. Tady to dělá Agent jednou za všechny zdroje téže
- * scény a OBS dostane hotová data přes SSE (`/scenes/events/…`). Web ani
+ * scény a OBS dostane hotová data přes WebSocket (`/scenes/ws/…`). Web ani
  * Supabase tím OBS nezatěžuje; posílá se jen to, co se opravdu změnilo.
  *
  * Signál je tentýž realtime broadcast `overlay:<produkce>`, na který čeká
@@ -32,7 +31,7 @@ const REFRESH_GAP_MS = 1500;
 /** Pojistné načtení bez signálu — data bez triggeru (casteři, podporovatelé). */
 const FALLBACK_REFRESH_MS = 5 * 60_000;
 const FALLBACK_SPREAD_MS = 30_000;
-/** Udržovací komentář SSE, ať spojení s OBS nic po cestě nezavře. */
+/** Ping WebSocketu, ať spojení s OBS nic po cestě nezavře. */
 const HEARTBEAT_MS = 25_000;
 /** Za jak dlouho po odchodu posledního zdroje se scéna zapomene. */
 const IDLE_DROP_MS = 10 * 60_000;
@@ -54,7 +53,7 @@ interface Entry {
   json: string | null;
   data: SceneData | null;
   version: number;
-  clients: Set<Response>;
+  clients: Set<SceneClient>;
   loading: Promise<void> | null;
   /** Další načtení je potřeba hned po tom, které právě běží. */
   dirty: boolean;
@@ -98,6 +97,17 @@ function sharedReadFetch(): typeof fetch {
     const body = [101, 204, 205, 304].includes(res.status) ? null : res.body.slice(0);
     return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
   };
+}
+
+/**
+ * Připojená stránka scény (OBS browser source nebo náhled ve studiu).
+ * Spojení je WebSocket: na rozdíl od SSE se nepočítá do limitu šesti
+ * spojení prohlížeče na jednu adresu, takže deset scén v OBS ani deset
+ * náhledů ve studiu nezablokuje ostatní požadavky na Agenta.
+ */
+export interface SceneClient {
+  send(json: string): void;
+  ping(): void;
 }
 
 export class SceneHub {
@@ -149,29 +159,29 @@ export class SceneHub {
     }
   }
 
-  /** Připojí OBS zdroj (SSE) ke scéně; hned pošle aktuální data. */
-  async attach(production: Production, scene: string, demo: boolean, res: Response): Promise<void> {
+  /** Připojí stránku scény; hned pošle aktuální data. Vrací odpojení. */
+  attach(production: Production, scene: string, demo: boolean, client: SceneClient): () => void {
     const entry = this.entry(production, scene, demo);
-    entry.clients.add(res);
+    entry.clients.add(client);
     entry.idleSince = null;
     this.subscribe(production, demo);
     this.startHeartbeat();
     this.scheduleFallback(entry);
 
-    res.on("close", () => {
-      entry.clients.delete(res);
+    if (entry.json) client.send(entry.json);
+    else if (entry.lastError && !entry.loading) client.send(JSON.stringify({ type: "error", message: entry.lastError }));
+    // Data starší než rozestup se po připojení dotáhnou — zdroj mohl být
+    // dlouho zavřený a mezitím se signály neposlouchaly.
+    if (!entry.json || Date.now() - entry.lastRefresh > REFRESH_GAP_MS) this.refreshSoon(entry);
+
+    return () => {
+      if (!entry.clients.delete(client)) return;
       if (entry.clients.size === 0) {
         entry.idleSince = Date.now();
         if (entry.fallback) clearTimeout(entry.fallback);
         entry.fallback = null;
       }
-    });
-
-    if (entry.json) this.send(res, entry.json);
-    else if (entry.lastError && !entry.loading) this.send(res, JSON.stringify({ type: "error", message: entry.lastError }));
-    // Data starší než rozestup se po připojení dotáhnou — zdroj mohl být
-    // dlouho zavřený a mezitím se signály neposlouchaly.
-    if (!entry.json || Date.now() - entry.lastRefresh > REFRESH_GAP_MS) this.refreshSoon(entry);
+    };
   }
 
   /** Aktuální data scény (pro ladění a `/scenes/api`). */
@@ -279,7 +289,7 @@ export class SceneHub {
       // Znovu načtená stránka dostane hned poslední data a vzápětí čerstvá
       // (připojení po reloadu spustí načtení), takže v OBS nebliká prázdno.
       entry.lastRefresh = 0;
-      for (const res of entry.clients) this.send(res, message);
+      for (const client of entry.clients) client.send(message);
     }
   }
 
@@ -356,7 +366,7 @@ export class SceneHub {
       entry.version += 1;
       entry.data = data;
       entry.json = JSON.stringify({ type: "data", version: entry.version, data } satisfies Message);
-      for (const res of entry.clients) this.send(res, entry.json);
+      for (const client of entry.clients) client.send(entry.json);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (entry.lastError !== message) log.warn(`Scéna ${entry.scene} (produkce ${entry.production}): ${message}`);
@@ -364,7 +374,7 @@ export class SceneHub {
       // Poslední známý obraz zůstává; zdroje bez dat se dozví proč (náhled).
       if (!entry.json) {
         const payload = JSON.stringify({ type: "error", message } satisfies Message);
-        for (const res of entry.clients) this.send(res, payload);
+        for (const client of entry.clients) client.send(payload);
       }
     }
   }
@@ -382,18 +392,14 @@ export class SceneHub {
     next();
   }
 
-  /* ---------------- SSE ---------------- */
-
-  private send(res: Response, json: string): void {
-    res.write(`data: ${json}\n\n`);
-  }
+  /* ---------------- spojení ---------------- */
 
   private startHeartbeat(): void {
     if (this.heartbeat) return;
     this.heartbeat = setInterval(() => {
       const now = Date.now();
       for (const [key, entry] of this.entries) {
-        for (const res of entry.clients) res.write(": ping\n\n");
+        for (const client of entry.clients) client.ping();
         if (entry.clients.size === 0 && entry.idleSince && now - entry.idleSince > IDLE_DROP_MS && !entry.loading) {
           if (entry.pending) clearTimeout(entry.pending);
           this.entries.delete(key);

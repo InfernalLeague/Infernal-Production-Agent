@@ -14,7 +14,7 @@ function hubWith(scenes: string[]) {
   const sent: string[] = [];
   internal.refreshSoon = (entry) => refreshed.push(entry.scene);
   for (const scene of scenes) {
-    internal.entry(1, scene, false).clients.add({ write: (chunk: string) => sent.push(chunk) });
+    internal.entry(1, scene, false).clients.add({ send: (json: string) => sent.push(json), ping: () => undefined });
   }
   return { hub, internal, refreshed, sent };
 }
