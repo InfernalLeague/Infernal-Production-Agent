@@ -257,6 +257,7 @@ function applyProduction(p) {
   post("/api/production", { production: p });
   document.body.dataset.prod = p;
   $("prodSwitch").textContent = PRODUCTIONS[p].label;
+  $("studioLink").href = `/studio/${p}`;
   $("production").value = PRODUCTIONS[p].production;
 }
 
@@ -753,6 +754,7 @@ document.querySelectorAll("[data-fx]").forEach((b) => (b.onclick = async () => {
 }));
 
 $("urlIngame").textContent = overlayUrl("ingame");
+$("urlScenes").textContent = `${location.origin}/scenes`;
 document.querySelectorAll("[data-copy]").forEach((b) => (b.onclick = async () => {
   const text = $(b.dataset.copy).textContent;
   try { await navigator.clipboard.writeText(text); toast("URL zkopírováno", "ok"); }

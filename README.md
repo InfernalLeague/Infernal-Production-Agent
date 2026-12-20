@@ -75,6 +75,116 @@ Zapisovatelná data (`data/`, `games/`, `logs/`) jdou v Electron režimu do
 `%APPDATA%\infernal-production-agent` (userData), v dev režimu (`npm run mock/dev`)
 zůstávají v repu.
 
+## Scény produkce v OBS (SceneHub)
+
+Scény produkce (Waiting, Standings, Casters, Match intro…) skládá Agent
+lokálně, místo aby každý browser source v OBS načítal web
+`https://infernal-league.eu/twitch/<scéna>`. Agent načte data scény jednou
+přímo ze Supabase, poslouchá tytéž realtime signály jako web a OBS posílá jen
+změny. Obrázky (loga, avatary, slidy) bere z diskové keše. Web ani Supabase
+egress tím OBS nezatěžuje.
+
+**Vzhled je stejný jako na webu**, protože se nic nepřepisuje: renderer
+(`SceneRenderer` + CSS) i načítání dat (`loadSceneData`) se při buildu Agenta
+zbalí přímo ze zdrojáků webu (viz níž).
+
+### Přidání scén do OBS
+
+1. Spusť Agenta (stačí okno appky, přihlášení není pro scény nutné).
+2. V menu **⋯ → Overlaye pro OBS → Scény produkce → Otevřít** je přehled všech
+   adres (nebo rovnou `http://127.0.0.1:4700/scenes`).
+3. V OBS přidej **Zdroj → Prohlížeč (Browser)** a nastav:
+   - **URL** `http://127.0.0.1:4700/scenes/twitch/<scéna>` (Twitch, produkce 1)
+     nebo `http://127.0.0.1:4700/scenes/kick/<scéna>` (Kick, produkce 2),
+     např. `…/scenes/twitch/waiting`, `…/scenes/twitch/standings`;
+   - **Šířka 1920, Výška 1080**;
+   - *Vlastní CSS* nech prázdné (pozadí je průhledné samo);
+   - *Vypnout zdroj, když není viditelný* nech **vypnuté** (jako u webu — nástup
+     scény se přehraje sám při každém přepnutí, data se drží v Agentovi).
+4. Stávající zdroje stačí přepsat: místo `https://infernal-league.eu/twitch/waiting`
+   dej `http://127.0.0.1:4700/scenes/twitch/waiting` — slugy scén jsou stejné.
+5. Náhled s upozorněními na chybějící data: přidej `?preview=1`. Zkušební split
+   (`?demo=1`) jen s přihlášeným producentem.
+
+Slugy: `waiting`, `casters`, `match-intro`, `champion-draft`, `ingame`,
+`post-game`, `interview`, `standings`, `lobbies`, `ending` a `panel` (průhledná
+vrstva s panely z Caster HUBu, dej ji v OBS nahoru). Ověřené proti webu
+jsou zatím **Waiting** a **Standings**; ostatní scény jedou stejným rendererem,
+ale před vysíláním je projdi v náhledu.
+
+### Jak to běží
+
+- `GET /scenes/<twitch|kick>/<scéna>` — stránka scény; data přichází přes SSE
+  (`/scenes/events/…`). Po změně dat se scéna jen překreslí (slideshow ani
+  stránkování tabulky nezačínají znovu), **Force refresh** ze studia stránku
+  v OBS načte znovu. Když Agent spadne, OBS drží poslední obraz a po startu
+  Agenta se připojí sám.
+- Signál: realtime broadcast `overlay:<produkce>` (stejný jako `OverlayLive` webu,
+  i se stejným filtrem — pick v draftu nepřekreslí Waiting ani Standings).
+  Jedno načtení na scénu, ne na zdroj v OBS; souběžné stejné dotazy se slučují.
+  Pojistné načtení bez signálu jednou za 5 minut (web 1 min).
+- Data se čtou **anonymním** klientem jako browser source na webu (na obraz
+  nepůjde nic, co RLS nepustí anonymovi). Kde web používá service roli (hovery
+  draftu, soupiska šampiona na Endingu), Agent použije přihlášeného producenta.
+- Obrázky: `/scenes/img?u=…` a `/img/…` → keš v `data/scene-cache/img`
+  (v appce `%APPDATA%\infernal-production-agent\data\scene-cache`). Loga jdou
+  přes `/_next/image` webu (zmenšené WebP), stáhnou se jednou a po 7 dnech se
+  obnoví na pozadí. Fonty Barlow jsou v Agentovi (`scenes-src/fonts`).
+- `GET /scenes/api/<twitch|kick>/<scéna>` vrátí aktuální data scény (ladění).
+
+## Produkční studio (dřív `/production` na webu)
+
+Co scény ukazují (vysílaný event, aktuální zápas, hráči na rozhovor, odpočet),
+komentátoři a jejich webky, náhledy a adresy scén pro OBS a Force refresh —
+to všechno je v Agentovi: tlačítko **Studio** v horní liště dashboardu
+(`http://127.0.0.1:4700/studio/<twitch|kick>`). Web stránku `/production` už nemá.
+
+- Potřebuje **přihlášení přes Discord** s rolí produkce (nebo admin). Studio
+  čte a zapisuje přímo do databáze jako přihlášený producent — tytéž RPC
+  (`broadcast_set_live`, `caster_assign`, `production_claim`…), tatáž kontrola
+  role v databázi a tentýž audit jako dřív web. Web se při ovládání nevolá.
+- Produkci drží jeden člověk: **Převzít / Uvolnit produkci** v hlavičce studia.
+  Držení obnovuje tep z otevřeného studia (zavřené studio produkci po chvíli
+  uvolní samo).
+- Data studia se načtou při otevření, po každé akci a po návratu do okna
+  (když jsou starší než 30 s) — žádné pravidelné dotazování.
+- Náhledy scén jsou lokální scény Agenta (`/scenes/…?preview=1`), takže ani
+  náhledy web nenačítají. **Zkušební data** (testovací split) jen pro roli,
+  která na ně na webu měla nárok.
+- Komponenty studia (`LiveContext`, `Commentators`, `ObsSceneCards`…) a server
+  akce jsou zdrojáky webu zbalené do Agenta stejně jako scény (viz níž);
+  akce volá klient přes `POST /api/studio/action`, který přijímá jen požadavky
+  z vlastní stránky studia a jen akce ze seznamu `STUDIO_ACTIONS`.
+
+Na webu zůstává **Admin → Produkce** (zápasy, slideshow), Caster HUB a Caster desk.
+
+### Build a aktualizace scén a studia
+
+Scény a studio jsou v gitu jako **snímek** `scenes-dist/` — release (i v CI)
+ho jen zkopíruje do `overlays/scenes` (`npm run install:scenes`, součást
+`npm run build:all`). Web k releasu potřeba není (je to soukromé repo, CI ho nemá).
+
+Nový snímek z webu: `npm run build:scenes` — zbalí scény i studio esbuildem ze
+sousedního repa webu a rovnou je nainstaluje:
+
+- web je v `../Infernal-League` (přepíšeš `INFERNAL_WEB_DIR`) a musí mít
+  `npm install` (React a další balíčky se berou z jeho `node_modules`),
+- výstup `scenes-dist/`: `app.js` + `app.css` (klient scén pro OBS),
+  `studio.js` + `studio.css` (klient studia), `data.mjs` (data scén a studia
+  a server akce, běží v Agentovi), `index.html`, `studio.html`, `fonts/`,
+  `build.json` (commit webu, ze kterého snímek vznikl — je vidět na `/scenes`),
+- Next.js se nahrazuje shimy v `scenes-src/shims` (`next/cache` → paměťová keš
+  s TTL, `@/lib/supabase/server` a `@/lib/auth` → klienti a přihlášení Agenta,
+  `next/navigation` a `next/link` pro komponenty studia); server akce dostanou
+  v klientu studia most do Agenta (`scenes-src/studio-bridge.ts`), ve scénách
+  prázdné náhrady.
+
+**Snímek je stav webu v okamžiku buildu.** Když se na webu změní vzhled scén
+nebo studia, dotazy v `scene-data.ts` / `lib/admin/broadcast.ts` (nebo
+databáze, na kterou sahají): `npm run build:scenes`, commit `scenes-dist`
+a release Agenta. Do té doby jede Agent s předchozím snímkem.
+Fonty se mění jen výjimečně: `node scripts/fetch-scene-fonts.mjs`.
+
 ## Přihlášení a napojení na databázi
 
 Agent už nepoužívá tokeny produkcí ani web na Vercelu. Po přihlášení Discordem

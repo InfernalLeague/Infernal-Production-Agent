@@ -262,6 +262,7 @@ body[data-prod="kick"] .brand-logo { filter: drop-shadow(0 0 8px rgba(83,252,24,
   box-shadow: 0 0 12px -4px var(--flame); transition: filter .15s;
 }
 .prod-pill:hover { filter: brightness(1.12); }
+.studio-pill { text-decoration: none; display: inline-flex; align-items: center; }
 
 /* ================= verze v rohu ========================================== */
 .version-badge {

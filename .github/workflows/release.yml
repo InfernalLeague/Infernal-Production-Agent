@@ -39,7 +39,11 @@ jobs:
         working-directory: overlays-src/ingame
 
       # tsc backend + vite build ingame overlaye → overlays/
-      - name: Build (backend + overlays)
+      # + OBS scény a produkční studio ze snímku scenes-dist/ (v gitu) → overlays/scenes.
+      # Snímek se staví lokálně ze zdrojáků webu (`npm run build:scenes`) — web je
+      # soukromé repo a CI ho nemá. Release proto vezme scény z posledního commitu
+      # scenes-dist; po změně scén nebo studia na webu ho před tagem přestav.
+      - name: Build (backend + overlays + scény)
         run: npm run build:all
 
       # Installer + latest.yml + blockmap do release/ (bez publikace).

@@ -25,6 +25,8 @@
         <span class="hp" id="hpBroadcast" title="LeagueBroadcast"><i></i>Broadcast</span>
         <span class="hp" id="hpWeb" title="Web Infernal League"><i></i>Web</span>
       </div>
+      <!-- Produkční studio (dřív /production na webu): co ukazují scény, komentátoři, náhledy -->
+      <a id="studioLink" class="prod-pill studio-pill" href="/studio/twitch" title="Produkční studio: co ukazují scény, komentátoři a náhledy scén">Studio</a>
       <button id="prodSwitch" class="prod-pill" title="Změnit produkci">—</button>
       <button id="settingsBtn" class="icon-btn account-btn" title="Přihlášení" aria-label="Přihlášení"><span id="accountLabel">Přihlásit</span></button>
       <div class="menu">
@@ -145,6 +147,13 @@
         <label class="mock-toggle"><input type="checkbox" class="mock-cb" data-mock="ingame" checked /> Náhled s mock daty</label>
       </div>
       <p class="hint">Náhled běží na mock datech. Pro živý provoz odškrtni mock — ingame overlay pak potřebuje běžící <b>LeagueBroadcast</b> (localhost:58869).</p>
+      <div class="overlay-bar">
+        <span class="overlay-label">Scény produkce · přehled adres pro OBS</span>
+        <code class="overlay-url" id="urlScenes"></code>
+        <button class="btn btn-sm btn-ghost copy-btn" data-copy="urlScenes">Kopírovat</button>
+        <button class="btn btn-sm btn-ghost" data-open="urlScenes">Otevřít</button>
+      </div>
+      <p class="hint">Waiting, Standings a další scény skládá Agent sám z dat ligy (<code>/scenes/twitch/&lt;scéna&gt;</code>, <code>/scenes/kick/&lt;scéna&gt;</code>) — OBS nenačítá web ani Supabase.</p>
       <div class="overlay-bar fx-bar">
         <span class="overlay-label">Zkouška · statistiky z ligy</span>
         <div class="fx-buttons" id="fxButtons"></div>

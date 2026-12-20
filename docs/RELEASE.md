@@ -66,6 +66,9 @@ u tebe lokálně). Postup vydání:
   funguje i bez podpisu, ale pro hladší UX zvaž EV/OV code-signing certifikát
   (placené). Konfiguruje se ve `win` sekci `electron-builder.yml`.
 - **Ikona:** `build/icon.ico` se generuje z ligového loga během `build:all`.
+- **OBS scény a studio:** release bere snímek `scenes-dist/` z gitu. Když se na
+  webu změnily scény nebo studio, před zvednutím verze spusť `npm run build:scenes`
+  (potřebuje web vedle Agenta) a commitni `scenes-dist/` (viz README).
 - **Velikost:** installer ~120 MB (obsahuje Electron runtime). Delta updaty
   electron-updater řeší přes blockmap, takže uživatelé nestahují pokaždé celých 120 MB.
 - **Privátní repo:** funguje taky, ale klienti pak potřebují token — pro veřejnou

@@ -265,6 +265,15 @@ class AgentAuth extends EventEmitter {
   isReady(): boolean {
     return this.status.state === "ok";
   }
+
+  /**
+   * Klient přihlášeného producenta, nebo `null`, když přihlášení neplatí.
+   * Synchronní, bez opakovaného ověření role — pro OBS scény, které bez
+   * přihlášení jedou dál anonymně (viz scenes/SceneHub.ts).
+   */
+  producerClient(): SupabaseClient | null {
+    return this.status.state === "ok" ? this.supabase() : null;
+  }
 }
 
 export const auth = new AgentAuth();

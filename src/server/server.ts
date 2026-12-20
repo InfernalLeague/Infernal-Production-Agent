@@ -11,6 +11,8 @@ import type { CreateGameInput, WebGameLink } from "../types.js";
 import { fetchOverlay, fetchSchedule } from "../web/WebClient.js";
 import { getActiveProduction, productionKeyOf } from "../web/settings.js";
 import { auth, CALLBACK_PATH } from "../web/auth.js";
+import { mountScenes } from "../scenes/routes.js";
+import { mountStudio } from "../scenes/studioRoutes.js";
 
 /**
  * Lokální web server Fáze 1A:
@@ -27,6 +29,10 @@ export function startServer(manager: GameManager, autopilot: Autopilot): void {
   // OBS browser source pak míří na http://localhost:<port>/overlay/ingame.
   // Nahrazuje samostatné Vite dev servery (viz docs/ROADMAP.md, Fáze 0).
   mountOverlay(app, "ingame");
+
+  // OBS scény produkce skládané lokálně (SceneHub): /scenes/<twitch|kick>/<scéna>.
+  mountScenes(app);
+  mountStudio(app);
 
   app.get("/api/state", (_req, res) => res.json(manager.getState()));
 
