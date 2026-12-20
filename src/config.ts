@@ -83,7 +83,7 @@ export const config = {
   },
 
   /** Veřejná adresa webu — jen pro obrázky uložené v repu webu (bucket `local`). */
-  webUrl: (process.env.INFERNAL_WEB_URL?.trim() || "https://infernal-league.vercel.app").replace(/\/+$/, ""),
+  webUrl: (process.env.INFERNAL_WEB_URL?.trim() || "https://infernal-league.eu").replace(/\/+$/, ""),
 
   /** Jak často ukládat recovery snapshot (workflow §13: 5–10 s). */
   recoveryIntervalMs: 5000,
