@@ -19,7 +19,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
 
       # Pojistka: tag musí sedět na version v package.json. Bez toho by se
       # vydal installer se špatným číslem verze a auto-update by ho neviděl.
@@ -37,6 +37,10 @@ jobs:
       - name: Install deps (overlay ingame)
         run: npm ci
         working-directory: overlays-src/ingame
+
+      # Bez zelených testů (konec hry, objektivy, scény) se nic nevydá.
+      - name: Test
+        run: npm test
 
       # tsc backend + vite build ingame overlaye → overlays/
       # + OBS scény a produkční studio ze snímku scenes-dist/ (v gitu) → overlays/scenes.

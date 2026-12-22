@@ -5,8 +5,12 @@ import { fetchSchedule, reopenGame, type WebGame, type WebMatch } from "../web/W
 import { auth } from "../web/auth.js";
 import { setActiveProduction, type ProductionKey } from "../web/settings.js";
 
-/** Jak často se program stahuje znovu. Hry série vznikají na webu až po zápisu vítěze. */
+/** Jak často se program stahuje, když se hraje. Hry série vznikají na webu až po zápisu vítěze. */
 const REFRESH_MS = 15_000;
+/** Jak často, když je do zápasu daleko nebo je dohráno — ať se zbytečně nečte databáze. */
+const IDLE_REFRESH_MS = 2 * 60_000;
+/** Jak dlouho před začátkem zápasu se program začne hlídat často. */
+const BEFORE_MATCH_MS = 60 * 60_000;
 /** Po zápisu výsledku: web mezitím založil další hru série. */
 const AFTER_RESULT_MS = 1_500;
 
@@ -57,6 +61,7 @@ export class Autopilot {
   private error: string | null = null;
   private fetchedAt: string | null = null;
   private timer: NodeJS.Timeout | null = null;
+  private lastRefresh = 0;
   private soon: NodeJS.Timeout | null = null;
 
   constructor(private readonly manager: GameManager) {
@@ -65,7 +70,12 @@ export class Autopilot {
   }
 
   start(): void {
-    this.timer = setInterval(() => void this.refresh(), REFRESH_MS);
+    this.timer = setInterval(() => {
+      // Po chybě se zkouší dál často, ať se program po výpadku vrátí sám.
+      const wait = this.error ? REFRESH_MS : programRefreshDelay(this.matches, Date.now());
+      // Rezerva na nepřesnost časovače, jinak by se každý druhý tik přeskočil.
+      if (Date.now() - this.lastRefresh >= wait - 1_000) void this.refresh();
+    }, REFRESH_MS);
   }
 
   setProduction(production: ProductionKey | null): void {
@@ -108,6 +118,7 @@ export class Autopilot {
     }
 
     this.loading = true;
+    this.lastRefresh = Date.now();
     try {
       const matches: WebMatch[] = [];
       for (const date of programDates()) {
@@ -318,6 +329,20 @@ export class Autopilot {
       nextLabel: next ? `${next.match.teamA!.name} vs ${next.match.teamB!.name} · Game ${next.game.number}` : null,
     };
   }
+}
+
+/**
+ * Rozestup načítání programu: často jen kolem zápasu, který ještě není
+ * dohraný a začíná do hodiny (nebo už měl začít).
+ */
+export function programRefreshDelay(
+  matches: ReadonlyArray<{ status: string; scheduledAt: string }>,
+  now: number,
+): number {
+  const active = matches.some(
+    (match) => !CLOSED_MATCH.has(match.status) && Date.parse(match.scheduledAt) - now <= BEFORE_MATCH_MS,
+  );
+  return active ? REFRESH_MS : IDLE_REFRESH_MS;
 }
 
 /** Výsledek zapsaný mimo Agenta (ručně jako prozatímní), ne adminem. */

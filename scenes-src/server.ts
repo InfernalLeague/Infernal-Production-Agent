@@ -94,5 +94,7 @@ export function loadScene(
     demo: options.demo ?? false,
     eventId: program.eventId,
     countdownOverride: program.countdownOverride,
+    // Agent běží u producenta, obraz jde rovnou do OBS.
+    withHovers: true,
   });
 }

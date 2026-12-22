@@ -48,6 +48,7 @@ var require_react_production = __commonJS({
     var REACT_MEMO_TYPE = /* @__PURE__ */ Symbol.for("react.memo");
     var REACT_LAZY_TYPE = /* @__PURE__ */ Symbol.for("react.lazy");
     var REACT_ACTIVITY_TYPE = /* @__PURE__ */ Symbol.for("react.activity");
+    var REACT_VIEW_TRANSITION_TYPE = /* @__PURE__ */ Symbol.for("react.view_transition");
     var MAYBE_ITERATOR_SYMBOL = Symbol.iterator;
     function getIteratorFn(maybeIterable) {
       if (null === maybeIterable || "object" !== typeof maybeIterable) return null;
@@ -235,19 +236,18 @@ var require_react_production = __commonJS({
     }
     function lazyInitializer(payload) {
       if (-1 === payload._status) {
-        var ctor = payload._result;
-        ctor = ctor();
-        ctor.then(
+        var ctor = payload._result, thenable = ctor();
+        thenable.then(
           function(moduleObject) {
             if (0 === payload._status || -1 === payload._status)
-              payload._status = 1, payload._result = moduleObject;
+              payload._status = 1, payload._result = moduleObject, void 0 === thenable.status && (thenable.status = "fulfilled", thenable.value = moduleObject);
           },
           function(error) {
             if (0 === payload._status || -1 === payload._status)
-              payload._status = 2, payload._result = error;
+              payload._status = 2, payload._result = error, void 0 === thenable.status && (thenable.status = "rejected", thenable.reason = error);
           }
         );
-        -1 === payload._status && (payload._status = 0, payload._result = ctor);
+        -1 === payload._status && (payload._status = 0, payload._result = thenable);
       }
       if (1 === payload._status) return payload._result.default;
       throw payload._result;
@@ -267,6 +267,27 @@ var require_react_production = __commonJS({
       }
       console.error(error);
     };
+    function startTransition(scope) {
+      var prevTransition = ReactSharedInternals.T, currentTransition = {};
+      currentTransition.types = null !== prevTransition ? prevTransition.types : null;
+      ReactSharedInternals.T = currentTransition;
+      try {
+        var returnValue = scope(), onStartTransitionFinish = ReactSharedInternals.S;
+        null !== onStartTransitionFinish && onStartTransitionFinish(currentTransition, returnValue);
+        "object" === typeof returnValue && null !== returnValue && "function" === typeof returnValue.then && returnValue.then(noop, reportGlobalError);
+      } catch (error) {
+        reportGlobalError(error);
+      } finally {
+        null !== prevTransition && null !== currentTransition.types && (prevTransition.types = currentTransition.types), ReactSharedInternals.T = prevTransition;
+      }
+    }
+    function addTransitionType(type) {
+      var transition = ReactSharedInternals.T;
+      if (null !== transition) {
+        var transitionTypes = transition.types;
+        null === transitionTypes ? transition.types = [type] : -1 === transitionTypes.indexOf(type) && transitionTypes.push(type);
+      } else startTransition(addTransitionType.bind(null, type));
+    }
     var Children = {
       map: mapChildren,
       forEach: function(children, forEachFunc, forEachContext) {
@@ -306,6 +327,7 @@ var require_react_production = __commonJS({
     exports.PureComponent = PureComponent;
     exports.StrictMode = REACT_STRICT_MODE_TYPE;
     exports.Suspense = REACT_SUSPENSE_TYPE;
+    exports.ViewTransition = REACT_VIEW_TRANSITION_TYPE;
     exports.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE = ReactSharedInternals;
     exports.__COMPILER_RUNTIME = {
       __proto__: null,
@@ -313,6 +335,7 @@ var require_react_production = __commonJS({
         return ReactSharedInternals.H.useMemoCache(size);
       }
     };
+    exports.addTransitionType = addTransitionType;
     exports.cache = function(fn) {
       return function() {
         return fn.apply(null, arguments);
@@ -393,19 +416,7 @@ var require_react_production = __commonJS({
         compare: void 0 === compare ? null : compare
       };
     };
-    exports.startTransition = function(scope) {
-      var prevTransition = ReactSharedInternals.T, currentTransition = {};
-      ReactSharedInternals.T = currentTransition;
-      try {
-        var returnValue = scope(), onStartTransitionFinish = ReactSharedInternals.S;
-        null !== onStartTransitionFinish && onStartTransitionFinish(currentTransition, returnValue);
-        "object" === typeof returnValue && null !== returnValue && "function" === typeof returnValue.then && returnValue.then(noop, reportGlobalError);
-      } catch (error) {
-        reportGlobalError(error);
-      } finally {
-        null !== prevTransition && null !== currentTransition.types && (prevTransition.types = currentTransition.types), ReactSharedInternals.T = prevTransition;
-      }
-    };
+    exports.startTransition = startTransition;
     exports.unstable_useCacheRefresh = function() {
       return ReactSharedInternals.H.useCacheRefresh();
     };
@@ -469,7 +480,7 @@ var require_react_production = __commonJS({
     exports.useTransition = function() {
       return ReactSharedInternals.H.useTransition();
     };
-    exports.version = "19.2.8";
+    exports.version = "19.3.1";
   }
 });
 
@@ -560,6 +571,8 @@ var require_react_development = __commonJS({
             return "SuspenseList";
           case REACT_ACTIVITY_TYPE:
             return "Activity";
+          case REACT_VIEW_TRANSITION_TYPE:
+            return "ViewTransition";
         }
         if ("object" === typeof type)
           switch ("number" === typeof type.tag && console.error(
@@ -816,8 +829,11 @@ var require_react_development = __commonJS({
       }
       function lazyInitializer(payload) {
         if (-1 === payload._status) {
-          var ioInfo = payload._ioInfo;
-          null != ioInfo && (ioInfo.start = ioInfo.end = performance.now());
+          var resolveDebugValue = null, rejectDebugValue = null, ioInfo = payload._ioInfo;
+          null != ioInfo && (ioInfo.start = ioInfo.end = performance.now(), ioInfo.value = new Promise(function(resolve, reject) {
+            resolveDebugValue = resolve;
+            rejectDebugValue = reject;
+          }));
           ioInfo = payload._result;
           var thenable = ioInfo();
           thenable.then(
@@ -826,7 +842,13 @@ var require_react_development = __commonJS({
                 payload._status = 1;
                 payload._result = moduleObject;
                 var _ioInfo = payload._ioInfo;
-                null != _ioInfo && (_ioInfo.end = performance.now());
+                if (null != _ioInfo) {
+                  _ioInfo.end = performance.now();
+                  var debugValue = null == moduleObject ? void 0 : moduleObject.default;
+                  resolveDebugValue(debugValue);
+                  _ioInfo.value.status = "fulfilled";
+                  _ioInfo.value.value = debugValue;
+                }
                 void 0 === thenable.status && (thenable.status = "fulfilled", thenable.value = moduleObject);
               }
             },
@@ -835,14 +857,13 @@ var require_react_development = __commonJS({
                 payload._status = 2;
                 payload._result = error;
                 var _ioInfo2 = payload._ioInfo;
-                null != _ioInfo2 && (_ioInfo2.end = performance.now());
+                null != _ioInfo2 && (_ioInfo2.end = performance.now(), _ioInfo2.value.then(noop, noop), rejectDebugValue(error), _ioInfo2.value.status = "rejected", _ioInfo2.value.reason = error);
                 void 0 === thenable.status && (thenable.status = "rejected", thenable.reason = error);
               }
             }
           );
           ioInfo = payload._ioInfo;
           if (null != ioInfo) {
-            ioInfo.value = thenable;
             var displayName = thenable.displayName;
             "string" === typeof displayName && (ioInfo.name = displayName);
           }
@@ -867,6 +888,35 @@ var require_react_development = __commonJS({
       }
       function releaseAsyncTransition() {
         ReactSharedInternals.asyncTransitions--;
+      }
+      function startTransition(scope) {
+        var prevTransition = ReactSharedInternals.T, currentTransition = {};
+        currentTransition.types = null !== prevTransition ? prevTransition.types : null;
+        currentTransition._updatedFibers = /* @__PURE__ */ new Set();
+        ReactSharedInternals.T = currentTransition;
+        try {
+          var returnValue = scope(), onStartTransitionFinish = ReactSharedInternals.S;
+          null !== onStartTransitionFinish && onStartTransitionFinish(currentTransition, returnValue);
+          "object" === typeof returnValue && null !== returnValue && "function" === typeof returnValue.then && (ReactSharedInternals.asyncTransitions++, returnValue.then(releaseAsyncTransition, releaseAsyncTransition), returnValue.then(noop, reportGlobalError));
+        } catch (error) {
+          reportGlobalError(error);
+        } finally {
+          null === prevTransition && currentTransition._updatedFibers && (scope = currentTransition._updatedFibers.size, currentTransition._updatedFibers.clear(), 10 < scope && console.warn(
+            "Detected a large number of updates inside startTransition. If this is due to a subscription please re-write it to use React provided hooks. Otherwise concurrent mode guarantees are off the table."
+          )), null !== prevTransition && null !== currentTransition.types && (null !== prevTransition.types && prevTransition.types !== currentTransition.types && console.error(
+            "We expected inner Transitions to have transferred the outer types set and that you cannot add to the outer Transition while inside the inner.This is a bug in React."
+          ), prevTransition.types = currentTransition.types), ReactSharedInternals.T = prevTransition;
+        }
+      }
+      function addTransitionType(type) {
+        var transition = ReactSharedInternals.T;
+        if (null !== transition) {
+          var transitionTypes = transition.types;
+          null === transitionTypes ? transition.types = [type] : -1 === transitionTypes.indexOf(type) && transitionTypes.push(type);
+        } else
+          0 === ReactSharedInternals.asyncTransitions && console.error(
+            "addTransitionType can only be called inside a `startTransition()` callback. It must be associated with a specific Transition."
+          ), startTransition(addTransitionType.bind(null, type));
       }
       function enqueueTask(task) {
         if (null === enqueueTaskImpl)
@@ -942,7 +992,7 @@ var require_react_development = __commonJS({
         }
       }
       "undefined" !== typeof __REACT_DEVTOOLS_GLOBAL_HOOK__ && "function" === typeof __REACT_DEVTOOLS_GLOBAL_HOOK__.registerInternalModuleStart && __REACT_DEVTOOLS_GLOBAL_HOOK__.registerInternalModuleStart(Error());
-      var REACT_ELEMENT_TYPE = /* @__PURE__ */ Symbol.for("react.transitional.element"), REACT_PORTAL_TYPE = /* @__PURE__ */ Symbol.for("react.portal"), REACT_FRAGMENT_TYPE = /* @__PURE__ */ Symbol.for("react.fragment"), REACT_STRICT_MODE_TYPE = /* @__PURE__ */ Symbol.for("react.strict_mode"), REACT_PROFILER_TYPE = /* @__PURE__ */ Symbol.for("react.profiler"), REACT_CONSUMER_TYPE = /* @__PURE__ */ Symbol.for("react.consumer"), REACT_CONTEXT_TYPE = /* @__PURE__ */ Symbol.for("react.context"), REACT_FORWARD_REF_TYPE = /* @__PURE__ */ Symbol.for("react.forward_ref"), REACT_SUSPENSE_TYPE = /* @__PURE__ */ Symbol.for("react.suspense"), REACT_SUSPENSE_LIST_TYPE = /* @__PURE__ */ Symbol.for("react.suspense_list"), REACT_MEMO_TYPE = /* @__PURE__ */ Symbol.for("react.memo"), REACT_LAZY_TYPE = /* @__PURE__ */ Symbol.for("react.lazy"), REACT_ACTIVITY_TYPE = /* @__PURE__ */ Symbol.for("react.activity"), MAYBE_ITERATOR_SYMBOL = Symbol.iterator, didWarnStateUpdateForUnmountedComponent = {}, ReactNoopUpdateQueue = {
+      var REACT_ELEMENT_TYPE = /* @__PURE__ */ Symbol.for("react.transitional.element"), REACT_PORTAL_TYPE = /* @__PURE__ */ Symbol.for("react.portal"), REACT_FRAGMENT_TYPE = /* @__PURE__ */ Symbol.for("react.fragment"), REACT_STRICT_MODE_TYPE = /* @__PURE__ */ Symbol.for("react.strict_mode"), REACT_PROFILER_TYPE = /* @__PURE__ */ Symbol.for("react.profiler"), REACT_CONSUMER_TYPE = /* @__PURE__ */ Symbol.for("react.consumer"), REACT_CONTEXT_TYPE = /* @__PURE__ */ Symbol.for("react.context"), REACT_FORWARD_REF_TYPE = /* @__PURE__ */ Symbol.for("react.forward_ref"), REACT_SUSPENSE_TYPE = /* @__PURE__ */ Symbol.for("react.suspense"), REACT_SUSPENSE_LIST_TYPE = /* @__PURE__ */ Symbol.for("react.suspense_list"), REACT_MEMO_TYPE = /* @__PURE__ */ Symbol.for("react.memo"), REACT_LAZY_TYPE = /* @__PURE__ */ Symbol.for("react.lazy"), REACT_ACTIVITY_TYPE = /* @__PURE__ */ Symbol.for("react.activity"), REACT_VIEW_TRANSITION_TYPE = /* @__PURE__ */ Symbol.for("react.view_transition"), MAYBE_ITERATOR_SYMBOL = Symbol.iterator, didWarnStateUpdateForUnmountedComponent = {}, ReactNoopUpdateQueue = {
         isMounted: function() {
           return false;
         },
@@ -1077,6 +1127,7 @@ var require_react_development = __commonJS({
       exports.PureComponent = PureComponent;
       exports.StrictMode = REACT_STRICT_MODE_TYPE;
       exports.Suspense = REACT_SUSPENSE_TYPE;
+      exports.ViewTransition = REACT_VIEW_TRANSITION_TYPE;
       exports.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE = ReactSharedInternals;
       exports.__COMPILER_RUNTIME = deprecatedAPIs;
       exports.act = function(callback) {
@@ -1156,6 +1207,7 @@ var require_react_development = __commonJS({
           }
         };
       };
+      exports.addTransitionType = addTransitionType;
       exports.cache = function(fn) {
         return function() {
           return fn.apply(null, arguments);
@@ -1232,6 +1284,7 @@ var require_react_development = __commonJS({
       exports.createElement = function(type, config, children) {
         for (var i = 2; i < arguments.length; i++)
           validateChildKeys(arguments[i]);
+        var propName;
         i = {};
         var key = null;
         if (null != config)
@@ -1254,13 +1307,13 @@ var require_react_development = __commonJS({
           i,
           "function" === typeof type ? type.displayName || type.name || "Unknown" : type
         );
-        var propName = 1e4 > ReactSharedInternals.recentlyCreatedOwnerStacks++;
+        (propName = 1e4 > ReactSharedInternals.recentlyCreatedOwnerStacks++) ? (childArray = Error.stackTraceLimit, Error.stackTraceLimit = 10, childrenLength = Error("react-stack-top-frame"), Error.stackTraceLimit = childArray) : childrenLength = unknownOwnerDebugStack;
         return ReactElement(
           type,
           key,
           i,
           getOwner(),
-          propName ? Error("react-stack-top-frame") : unknownOwnerDebugStack,
+          childrenLength,
           propName ? createTask(getTaskName(type)) : unknownOwnerDebugTask
         );
       };
@@ -1340,24 +1393,7 @@ var require_react_development = __commonJS({
         });
         return compare;
       };
-      exports.startTransition = function(scope) {
-        var prevTransition = ReactSharedInternals.T, currentTransition = {};
-        currentTransition._updatedFibers = /* @__PURE__ */ new Set();
-        ReactSharedInternals.T = currentTransition;
-        try {
-          var returnValue = scope(), onStartTransitionFinish = ReactSharedInternals.S;
-          null !== onStartTransitionFinish && onStartTransitionFinish(currentTransition, returnValue);
-          "object" === typeof returnValue && null !== returnValue && "function" === typeof returnValue.then && (ReactSharedInternals.asyncTransitions++, returnValue.then(releaseAsyncTransition, releaseAsyncTransition), returnValue.then(noop, reportGlobalError));
-        } catch (error) {
-          reportGlobalError(error);
-        } finally {
-          null === prevTransition && currentTransition._updatedFibers && (scope = currentTransition._updatedFibers.size, currentTransition._updatedFibers.clear(), 10 < scope && console.warn(
-            "Detected a large number of updates inside startTransition. If this is due to a subscription please re-write it to use React provided hooks. Otherwise concurrent mode guarantees are off the table."
-          )), null !== prevTransition && null !== currentTransition.types && (null !== prevTransition.types && prevTransition.types !== currentTransition.types && console.error(
-            "We expected inner Transitions to have transferred the outer types set and that you cannot add to the outer Transition while inside the inner.This is a bug in React."
-          ), prevTransition.types = currentTransition.types), ReactSharedInternals.T = prevTransition;
-        }
-      };
+      exports.startTransition = startTransition;
       exports.unstable_useCacheRefresh = function() {
         return resolveDispatcher().useCacheRefresh();
       };
@@ -1439,7 +1475,7 @@ var require_react_development = __commonJS({
       exports.useTransition = function() {
         return resolveDispatcher().useTransition();
       };
-      exports.version = "19.2.8";
+      exports.version = "19.3.1";
       "undefined" !== typeof __REACT_DEVTOOLS_GLOBAL_HOOK__ && "function" === typeof __REACT_DEVTOOLS_GLOBAL_HOOK__.registerInternalModuleStop && __REACT_DEVTOOLS_GLOBAL_HOOK__.registerInternalModuleStop(Error());
     })();
   }
@@ -2182,6 +2218,8 @@ async function getPreviewDraft(stage, viewerSide, options = {}) {
     matchScheduledAt: shape.locked ? new Date(Date.now() + 45 * 6e4).toISOString() : null,
     sideChoiceTeamId: shape.sideChoice ? `preview-${viewerSide}` : null,
     sidePending: shape.sideChoice ?? false,
+    sideDeadlineAt: null,
+    sidePassed: false,
     nextGame: null,
     restartCount: 0,
     steps: STEPS,
@@ -2405,7 +2443,7 @@ var ROLE_LABELS = {
 var ROLES = ["top", "jungle", "mid", "adc", "support", "fill"];
 
 // ../Infernal-League/src/lib/hub/split.ts
-var import_react2 = __toESM(require_react());
+var import_react3 = __toESM(require_react());
 
 // ../Infernal-League/src/lib/data/entities.ts
 var TEAM_SELECT = "id, name, tag, slug, logo:media_assets ( bucket, path, alt )";
@@ -2572,9 +2610,52 @@ function formatForTeamCount(teamCount) {
   return null;
 }
 
-// ../Infernal-League/src/lib/hub/name-styles.ts
+// ../Infernal-League/src/lib/hub/league-cache.ts
 var import_react = __toESM(require_react());
-var getNameStyles = (0, import_react.cache)(async () => {
+
+// ../Infernal-League/src/lib/versioned-cache.ts
+var VersionedCache = class {
+  constructor(maxAgeMs, maxEntries = 100, now = Date.now) {
+    this.maxAgeMs = maxAgeMs;
+    this.maxEntries = maxEntries;
+    this.now = now;
+  }
+  maxAgeMs;
+  maxEntries;
+  now;
+  entries = /* @__PURE__ */ new Map();
+  async get(key, version, load) {
+    let entry = this.entries.get(key);
+    if (!entry || entry.version !== version || this.now() - entry.at > this.maxAgeMs) {
+      const fresh = { version, at: this.now(), value: load() };
+      fresh.value.catch(() => {
+        if (this.entries.get(key) === fresh) this.entries.delete(key);
+      });
+      this.entries.delete(key);
+      this.entries.set(key, fresh);
+      if (this.entries.size > this.maxEntries) {
+        this.entries.delete(this.entries.keys().next().value);
+      }
+      entry = fresh;
+    }
+    return structuredClone(await entry.value);
+  }
+};
+
+// ../Infernal-League/src/lib/hub/league-cache.ts
+var store = new VersionedCache(5 * 6e4);
+var getLeagueVersion = (0, import_react.cache)(async () => {
+  const { data } = await createPublicClient().from("league_data_version").select("version").maybeSingle();
+  return data?.version ?? null;
+});
+async function leagueCached(key, load) {
+  const version = await getLeagueVersion();
+  return version === null ? load() : store.get(key, version, load);
+}
+
+// ../Infernal-League/src/lib/hub/name-styles.ts
+var import_react2 = __toESM(require_react());
+var getNameStyles = (0, import_react2.cache)(async () => {
   const supabase = await createSessionClient();
   const { data } = await supabase.from("hub_name_styles").select("player_id, style");
   const styles = /* @__PURE__ */ new Map();
@@ -2593,11 +2674,14 @@ var ROUND_LABELS_CS = {
   sf: "Semifin\xE1le",
   final: "Fin\xE1le"
 };
-var getSplitContext = (0, import_react2.cache)(async () => {
-  const supabase = await createSessionClient();
-  const { data } = await supabase.from("splits").select(
+var getSplitContext = (0, import_react3.cache)(
+  () => leagueCached("split-context", loadSplitContext).catch(() => null)
+);
+async function loadSplitContext() {
+  const { data, error } = await createPublicClient().from("splits").select(
     "id, display_name, phase, team_count, current_week, regular_season_weeks, playoff_format, registration_opens_at, registration_closes_at, draft_at"
   ).eq("is_active", true).eq("environment", "production").eq("is_archived", false).maybeSingle();
+  if (error) throw new Error(error.message);
   if (!data) return null;
   return {
     id: data.id,
@@ -2611,15 +2695,20 @@ var getSplitContext = (0, import_react2.cache)(async () => {
     registrationClosesAt: data.registration_closes_at,
     draftAt: data.draft_at
   };
-});
-async function getStandings(splitId) {
-  const supabase = await createSessionClient();
+}
+function getStandings(splitId) {
+  return leagueCached(`standings:${splitId}`, () => loadStandings(splitId)).catch(() => []);
+}
+async function loadStandings(splitId) {
+  const supabase = createPublicClient();
   const [standings, teams] = await Promise.all([
     supabase.from("team_standings").select(
       "team_id, played, wins, losses, points, avg_win_duration_seconds, form, position, standing_status"
     ).eq("split_id", splitId).order("position", { ascending: true }),
     supabase.from("teams").select(TEAM_SELECT).eq("split_id", splitId)
   ]);
+  const error = standings.error ?? teams.error;
+  if (error) throw new Error(error.message);
   if (!standings.data || !teams.data) return [];
   const teamsById = new Map(
     teams.data.map((team) => [team.id, toTeamSummary(team)])
@@ -2644,7 +2733,7 @@ async function getStandings(splitId) {
     ];
   });
 }
-var getSplitWeeks = (0, import_react2.cache)(async (splitId) => {
+var getSplitWeeks = (0, import_react3.cache)(async (splitId) => {
   const supabase = await createSessionClient();
   const { data } = await supabase.rpc("split_weeks", { p_split_id: splitId });
   return (data ?? []).map((row) => ({
@@ -2686,7 +2775,7 @@ async function getSchedule(split, filters) {
   );
   return [...published, ...pairings];
 }
-var getPublicPairings = (0, import_react2.cache)(async (splitId) => {
+var getPublicPairings = (0, import_react3.cache)(async (splitId) => {
   const supabase = await createSessionClient();
   const { data: rows } = await supabase.rpc("hub_regular_pairings", { p_split_id: splitId });
   if (!rows || rows.length === 0) return [];
@@ -3292,7 +3381,7 @@ async function loadSceneData(scene, context, production, options = {}) {
   const matchPromise = matchIdPromise.then(
     (id) => id ? loadMatch(supabase, id, production) : null
   );
-  const draftOptions = { withHovers: true, client: supabase };
+  const draftOptions = { withHovers: options.withHovers ?? false, client: supabase };
   const draftPromise = DRAFT_SCENES.includes(scene) ? ctx.gameId ? getPublicDraftByGame(ctx.gameId, draftOptions) : autoDraftGameId(supabase, ctx.day, production).then(
     (gameId) => gameId ? getPublicDraftByGame(gameId, draftOptions) : getPublicDraftForProduction(production, draftOptions)
   ) : scene === "match_intro" && !demo ? matchIdPromise.then(async (matchId) => {
@@ -3301,7 +3390,7 @@ async function loadSceneData(scene, context, production, options = {}) {
   }) : null;
   const isEvent = Boolean(options.eventId);
   const standingsPromise = !isEvent && (scene === "standings" || scene === "waiting") ? splitPromise.then(
-    ({ data: split2 }) => split2 ? loadStandings(supabase, split2.id) : null
+    ({ data: split2 }) => split2 ? loadStandings2(supabase, split2.id) : null
   ) : null;
   const schedulePromise = !isEvent && scene === "waiting" ? loadSchedule(supabase, ctx.day, production) : null;
   const supportersPromise = scene === "ending" ? loadSupporters(supabase) : null;
@@ -3606,7 +3695,7 @@ async function loadCasterNames(supabase, production) {
   const bySlot = new Map((data ?? []).map((row) => [row.slot, row.name]));
   return [bySlot.get(1) ?? null, bySlot.get(2) ?? null];
 }
-async function loadStandings(supabase, splitId) {
+async function loadStandings2(supabase, splitId) {
   const { data } = await supabase.from("team_standings").select("team_id, team_name, team_tag, team_logo_asset_id, wins, losses, points, form, position").eq("split_id", splitId).order("position", { ascending: true });
   const { data: splitTeams } = await supabase.from("teams").select("id, name, tag, logo_asset_id, status, seed").eq("split_id", splitId).neq("status", "withdrawn").order("seed", { ascending: true, nullsFirst: false }).order("name", { ascending: true });
   const ranked = new Set((data ?? []).map((row) => row.team_id));
@@ -4006,6 +4095,11 @@ function nullableArgs(args) {
   return args;
 }
 
+// ../Infernal-League/src/lib/db-error.ts
+function readableError(message) {
+  return message.replace(/^.*?(?:ERROR|error):\s*/i, "").trim() || "N\u011Bco se nepovedlo.";
+}
+
 // ../Infernal-League/src/lib/admin/broadcast-actions.ts
 async function producerContext() {
   const user = await requireProducer();
@@ -4016,9 +4110,6 @@ function refresh() {
   revalidatePath("/admin/overlays");
   revalidatePath("/overlay/1");
   revalidatePath("/overlay/2");
-}
-function readableError(message) {
-  return message.replace(/^.*?(?:ERROR|error):\s*/i, "").trim() || "N\u011Bco se nepovedlo.";
 }
 async function setPreview(production, scene, context, eventId = null) {
   const { supabase } = await producerContext();
@@ -4387,14 +4478,11 @@ __export(production_claim_actions_exports, {
   heartbeatProduction: () => heartbeatProduction,
   releaseProduction: () => releaseProduction
 });
-function readableError2(message) {
-  return message.replace(/^.*?(?:ERROR|error):\s*/i, "").trim() || "N\u011Bco se nepovedlo.";
-}
 async function claimProduction(production) {
   await requireProducer();
   const supabase = await createSessionClient();
   const { error } = await supabase.rpc("production_claim", { p_production: production });
-  if (error) return { ok: false, error: readableError2(error.message) };
+  if (error) return { ok: false, error: readableError(error.message) };
   return { ok: true };
 }
 async function heartbeatProduction(production) {
@@ -4405,7 +4493,7 @@ async function releaseProduction(production) {
   await requireProducer();
   const supabase = await createSessionClient();
   const { error } = await supabase.rpc("production_release", { p_production: production });
-  if (error) return { ok: false, error: readableError2(error.message) };
+  if (error) return { ok: false, error: readableError(error.message) };
   await supabase.rpc("write_audit", {
     p_module: "Production",
     p_action: "production.release",
@@ -4547,7 +4635,7 @@ function missingTwitchEnv() {
 function twitchConfig() {
   const missing = missingTwitchEnv();
   if (missing.length > 0) {
-    throw new TwitchError(`Ve Vercelu chyb\xED ${missing.join(", ")}.`);
+    throw new TwitchError(`Na Railway chyb\xED ${missing.join(", ")}.`);
   }
   return {
     clientId: process.env.TWITCH_CLIENT_ID.trim(),
@@ -4695,7 +4783,7 @@ async function setManualStreamTitle(rawTitle, options = {}) {
 }
 
 // ../Infernal-League/src/lib/podcast-actions.ts
-function readableError3(message) {
+function readableError2(message) {
   if (/row-level security|permission denied/i.test(message)) {
     return "Na tuhle akci nem\xE1\u0161 opr\xE1vn\u011Bn\xED.";
   }
@@ -4720,7 +4808,7 @@ async function savePodcastSettings(settings) {
     p_chat_enabled: settings.chatEnabled,
     p_chat_channel: settings.chatChannel
   });
-  if (error) return { ok: false, error: readableError3(error.message) };
+  if (error) return { ok: false, error: readableError2(error.message) };
   return { ok: true };
 }
 async function setPodcastGuest(slot, playerId) {
@@ -4731,14 +4819,14 @@ async function setPodcastGuest(slot, playerId) {
     // null = místo vyprázdnit.
     p_player_id: playerId
   });
-  if (error) return { ok: false, error: readableError3(error.message) };
+  if (error) return { ok: false, error: readableError2(error.message) };
   return { ok: true };
 }
 async function setPodcastWebcam(slot, url) {
   await requirePodcaster();
   const supabase = await createSessionClient();
   const { error } = await supabase.rpc("podcast_set_webcam", { p_slot: slot, p_url: url });
-  if (error) return { ok: false, error: readableError3(error.message) };
+  if (error) return { ok: false, error: readableError2(error.message) };
   return { ok: true };
 }
 async function setPodcastStreamTitle(title) {
@@ -4757,19 +4845,19 @@ async function setPodcastLeague(view, teamId, week, page, webcams, gameId) {
     p_webcams: webcams,
     p_game_id: gameId
   });
-  if (error) return { ok: false, error: readableError3(error.message) };
+  if (error) return { ok: false, error: readableError2(error.message) };
   return { ok: true };
 }
 async function setPodcastWebcamOn(slot, on) {
   await requirePodcaster();
   const supabase = await createSessionClient();
   const { error } = await supabase.rpc("podcast_set_webcam_on", { p_slot: slot, p_on: on });
-  if (error) return { ok: false, error: readableError3(error.message) };
+  if (error) return { ok: false, error: readableError2(error.message) };
   return { ok: true };
 }
 
 // ../Infernal-League/src/lib/hub/scenarios.ts
-var import_react3 = __toESM(require_react());
+var import_react4 = __toESM(require_react());
 
 // ../Infernal-League/src/lib/hub/scenarios-model.ts
 var SCENARIO_MAX_MATCHES = 20;
@@ -4962,7 +5050,7 @@ var isOpenMatch = (match) => match.status === "scheduled" || match.status === "l
 function pragueDate(value) {
   return value.toLocaleDateString("sv-SE", { timeZone: "Europe/Prague" });
 }
-var scenariosOpen = (0, import_react3.cache)(async (split) => {
+var scenariosOpen = (0, import_react4.cache)(async (split) => {
   if (split.phase !== "regular_season") return false;
   const supabase = await createSessionClient();
   const { data } = await supabase.from("matches").select("scheduled_at, status, week, phase, is_tiebreak").eq("split_id", split.id).eq("is_published", true).eq("phase", "regular");
@@ -5499,7 +5587,9 @@ function loadScene(scene, production, program, options = {}) {
   return loadSceneData(scene, program.context, production, {
     demo: options.demo ?? false,
     eventId: program.eventId,
-    countdownOverride: program.countdownOverride
+    countdownOverride: program.countdownOverride,
+    // Agent běží u producenta, obraz jde rovnou do OBS.
+    withHovers: true
   });
 }
 export {

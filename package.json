@@ -11,7 +11,7 @@
     "start": "tsx src/index.ts",
     "mock": "tsx src/index.ts --mock",
     "build": "tsc",
-    "test": "tsx --test src/live/normalizeBroadcast.test.ts src/live/LeagueBroadcastCollector.test.ts src/league/objectives.test.ts src/live/damageProbe.test.ts src/league/itemSlots.test.ts src/league/summonerSpells.test.ts src/scenes/rewriteImages.test.ts src/scenes/signals.test.ts src/scenes/imageCache.test.ts src/scenes/SceneHub.test.ts",
+    "test": "tsx --test src/core/GameManager.test.ts src/live/normalizeBroadcast.test.ts src/live/LeagueBroadcastCollector.test.ts src/league/objectives.test.ts src/live/damageProbe.test.ts src/league/itemSlots.test.ts src/league/summonerSpells.test.ts src/scenes/rewriteImages.test.ts src/scenes/signals.test.ts src/scenes/imageCache.test.ts src/scenes/SceneHub.test.ts",
     "build:overlays": "node scripts/build-overlays.mjs",
     "build:scenes": "node scripts/build-scenes.mjs",
     "install:scenes": "node scripts/install-scenes.mjs",
